@@ -45,7 +45,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
   The sketch will not compile while it is empty. Use a long random value (for example `openssl rand -hex 8`) and keep it with your notes: you need it whenever you
   open the setup page. All controllers can share it.
 * `DEFAULT_MAX_DAILY_SEC`: the daily water limit the controller uses until the server sends one (default 3 hours). The admin changes the real one in the app.
-* `FW_VERSION`: shown in the app. Currently `"1.0.2"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.4"`.
 
 ## 4. Board settings (Tools menu)
 
@@ -60,7 +60,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.2` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.4`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 
@@ -79,7 +79,9 @@ The first compile takes a few minutes. If it says `server_key.h is empty`, redo 
 To change these settings later (new Wi-Fi, new password after rotating): hold **pin D5 to GND** while powering on (or erase the flash, step 8)
 to open the setup page again. It also opens by itself when the stored ID or server is missing, or when the home Wi-Fi cannot be reached for 4 minutes (`WIFI_CONNECT_TIMEOUT_SEC`; a slow router after a power cut is covered by that).
 It then stays open for 3 minutes and the controller restarts and tries again. While it waits for Wi-Fi the valve is closed and nothing can be scheduled (there is no clock without internet).
-The setup network is always protected by `SETUP_AP_PASSWORD`, so neighbours cannot join it.
+The setup network is always protected by `SETUP_AP_PASSWORD`, so neighbours cannot join it. Even for someone who joins it, the setup page only offers Wi-Fi
+and the three settings: its firmware-upload, erase, info and restart pages answer "Not found", and the controller accepts only signed firmware (from 1.0.4 this is
+checked from the very start, before the setup page exists).
 
 ## 7. Check before connecting water
 

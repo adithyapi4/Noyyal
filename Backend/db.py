@@ -286,9 +286,22 @@ def audit_purge(con, older_than_ts):
     return con.execute("DELETE FROM audit WHERE ts < ?", (int(older_than_ts),)).rowcount
 
 
+# Lines that routine use produces in bulk. When the log is over its size limit these go first, so
+# security and admin lines (sign-ins, blocks, users, systems, firmware) are kept the longest.
+ROUTINE_ACTIONS = ("valve_command", "watering_started", "watering_stopped", "config_changed")
+
+
 def audit_trim(con, max_rows):
-    """Keeps only the newest max_rows lines, whatever their age (a flood cannot fill the disk)."""
-    row = con.execute("SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?", (int(max_rows),)).fetchone()
-    if not row:
+    """Keeps at most max_rows lines, whatever their age (a flood cannot fill the disk). The oldest
+    routine lines are removed first; only if that is not enough, the oldest lines of any kind."""
+    excess = con.execute("SELECT COUNT(*) AS c FROM audit").fetchone()["c"] - int(max_rows)
+    if excess <= 0:
         return 0
-    return con.execute("DELETE FROM audit WHERE id <= ?", (row["id"],)).rowcount
+    marks = ",".join("?" * len(ROUTINE_ACTIONS))
+    deleted = con.execute(
+        f"DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE action IN ({marks}) ORDER BY id LIMIT ?)",
+        (*ROUTINE_ACTIONS, excess)).rowcount
+    if deleted < excess:
+        deleted += con.execute("DELETE FROM audit WHERE id IN (SELECT id FROM audit ORDER BY id LIMIT ?)",
+                               (excess - deleted,)).rowcount
+    return deleted

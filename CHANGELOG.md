@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.4
+Fourth round of review fixes. **The firmware changes: update your controllers** (a signed network update works from 1.0.2 on, docs/05). Backend upgrade steps: docs/03, "Updating the backend" ("Updating from 1.0.3 to 1.0.4"). The app is unchanged.
+* **Firmware, important:** the setup Wi-Fi page could accept an **unsigned** firmware upload, because WiFiManager always registers its `/update` page (the menu only hides the link) and the signature check was installed only after the page was started. The check is now installed first thing after power-on, and the upload, erase, info and restart pages of the setup portal answer 404 (they are registered first, with an empty upload handler so the library's own cannot receive a file).
+* **Passwords:** scrypt N=2^15, r=8, p=3 (32 MiB, OWASP-equivalent) instead of N=2^14, p=1. Older hashes still work and are replaced at the next successful sign-in.
+* **Rate limit per user:** at most 30 Start/Stop/settings requests per minute. When the activity log reaches its size cap, routine lines (Start/Stop, watering, settings) are removed first, so security and admin lines stay longest.
+* **Public endpoints:** `/api/health` answers only `{"ok":true}` to the public (details only when asked from the server itself); `/api/ip` now needs a sign-in.
+* **Dependencies:** `deploy/garden-make-lock` creates a hash-locked `requirements.lock` on your server (hashes depend on your Python and platform, so none can ship); `pip install --upgrade pip` added to the install steps; docs for `--require-hashes` and `pip-audit`.
+* **systemd:** `ProtectProc=invisible`, `RestrictAddressFamilies` (including netlink and unix sockets for sudo) and `SystemCallArchitectures=native`. `NoNewPrivileges` and `ProtectSystem=strict` stay off because of the sudo broker helper (documented limit).
+* Docs and checklist updated (new section D3 for the setup portal and signing).
+* Not changed (by choice): a root-owned spool service instead of sudo, per-(user name, address) lockout, hiding notification text, the other low items.
+
 ## 1.0.3
 Third round of review fixes: sign-in flooding and two broker settings. **Only the backend and the broker configuration change.** The firmware (still 1.0.2) and the app need no update. Upgrade steps: docs/03, "Updating the backend" ("Updating from 1.0.2").
 * **Sign-in flood brake (new):** more than 60 failed sign-ins in 10 minutes, from anyone, turn on a brake for 10 minutes: only addresses that signed in or refreshed a session during the last 30 days may try; others are refused at once, without the slow password check, so real phones keep working. It stays on while refused attempts keep coming. Settings: `GARDEN_LOGIN_FLOOD_MAX`, `GARDEN_LOGIN_FLOOD_MINUTES`.

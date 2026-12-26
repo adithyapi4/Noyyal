@@ -29,9 +29,12 @@ sudo chmod 700 /var/lib/garden          # the database lives here: private to th
 sudo mkdir -p /opt/garden-backend /etc/garden
 sudo cp -r ./* /opt/garden-backend/
 sudo python3 -m venv /opt/garden-backend/venv
+sudo /opt/garden-backend/venv/bin/pip install --upgrade pip
 sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirements.txt
 sudo chown -R root:root /opt/garden-backend
 ```
+
+Once everything works, pin the library versions (docs/03, "Server hardening", item 3): `sudo /opt/garden-backend/deploy/garden-make-lock`.
 
 The last line stops the service from being able to change its own code.
 
@@ -129,7 +132,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.3"}
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.4"}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
 ```
@@ -152,10 +155,15 @@ If it complains, open the Tailscale admin console, enable **HTTPS Certificates**
 
 Test **from a phone on mobile data** (Wi-Fi off):
 
-* `https://<server>.<tailnet>.ts.net:8443/api/health` shows `"ok":true`.
-* `https://<server>.<tailnet>.ts.net:8443/api/ip` shows your phone's address and `"ip_rules_active":true`.
+* `https://<server>.<tailnet>.ts.net:8443/api/health` shows `{"ok":true}` (nothing else: the version and broker status are not public).
+* The address check needs a sign-in (create your admin user first, step 5). Get a token and ask:
+  ```bash
+  BASE=https://<server>.<tailnet>.ts.net:8443
+  TOKEN=$(curl -s $BASE/api/login -H 'content-type: application/json' -d '{"username":"<admin>","password":"<password>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+  curl -s $BASE/api/ip -H "authorization: Bearer $TOKEN"        # your phone's address and "ip_rules_active":true
+  ```
   If it shows `"ip":null`, blocking by address cannot work (the per-account lockout still does). See docs/03, "IP blocking".
-* A forged forwarding header must not hide you: `curl -s -H 'X-Forwarded-For: 1.2.3.4' https://<server>.<tailnet>.ts.net:8443/api/ip` must still show your real
+* A forged forwarding header must not hide you: the same call with `-H 'X-Forwarded-For: 1.2.3.4'` must still show your real
   address, not `1.2.3.4`. (If it shows the forged one, someone could dodge blocks and get your own address blocked: tell me.)
 
 To stop publishing: `sudo tailscale funnel --https=8443 off`.

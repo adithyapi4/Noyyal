@@ -446,6 +446,27 @@ class SampledLogTests(unittest.TestCase):
         self.assertEqual(line["kind"], "security")
         self.assertIn("10 minutes", line["text"])
 
+class PasswordHashUpgradeTests(unittest.TestCase):
+    def test_new_hash_uses_current_parameters(self):
+        h = logic.hash_password("correct horse battery")
+        self.assertTrue(h.startswith("scrypt$32768$8$3$"))
+        self.assertFalse(logic.needs_rehash(h))
+
+    def test_old_hash_still_verifies_and_is_flagged(self):
+        import base64, hashlib, os
+        salt = os.urandom(16)
+        dk = hashlib.scrypt(b"old password 1", salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
+        old = "scrypt$16384$8$1$%s$%s" % (base64.b64encode(salt).decode(), base64.b64encode(dk).decode())
+        self.assertTrue(logic.verify_password("old password 1", old))
+        self.assertFalse(logic.verify_password("wrong", old))
+        self.assertTrue(logic.needs_rehash(old))
+
+    def test_garbage_is_not_flagged_and_oversized_is_refused(self):
+        self.assertFalse(logic.needs_rehash("garbage"))
+        self.assertFalse(logic.needs_rehash("scrypt$a$b$c$d$e"))
+        self.assertFalse(logic.verify_password("x", "scrypt$1048576$8$1$AAAA$AAAA"))    # too much memory
+        self.assertFalse(logic.verify_password("x", "scrypt$32768$32$1$AAAA$AAAA"))
+
 
 if __name__ == "__main__":
     unittest.main()

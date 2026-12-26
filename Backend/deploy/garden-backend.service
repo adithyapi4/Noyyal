@@ -28,8 +28,13 @@ ProtectControlGroups=true
 ProtectClock=true
 LockPersonality=true
 RestrictRealtime=true
-# Do NOT add NoNewPrivileges=yes, ProtectSystem=strict or RestrictAddressFamilies: the backend
-# calls sudo for the broker helper, which needs to edit /etc/mosquitto/passwd.
+ProtectProc=invisible
+SystemCallArchitectures=native
+# AF_NETLINK and AF_UNIX are for sudo (broker helper); the rest is network traffic.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# Do NOT add NoNewPrivileges=yes or ProtectSystem=strict: the backend calls sudo for the broker
+# helper, which needs to edit /etc/mosquitto/passwd. If the service does not start after an
+# update, remove the last three settings above first (see docs/03, Troubleshooting).
 
 [Install]
 WantedBy=multi-user.target

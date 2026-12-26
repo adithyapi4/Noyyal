@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.2"
+#define FW_VERSION "1.0.4"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -526,9 +526,17 @@ void startWifi(bool forcePortal) {
   wm.setSaveConfigCallback([]() { shouldSaveSettings = true; });
   wm.setConfigPortalTimeout(180);
   wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_SEC);   // keep trying the saved Wi-Fi while a slow router starts
-  // Only the pages that are needed: no erase, no firmware upload, no info page.
+  // Only the pages that are needed. The menu only hides links, WiFiManager registers its firmware-upload,
+  // erase, info and restart pages in any case. So we register these routes FIRST (the callback runs before
+  // WiFiManager adds its own, and the first match wins) and answer 404. The upload needs an (empty) upload
+  // handler too, otherwise WiFiManager's own upload handler would still receive the file.
   std::vector<const char*> menu = {"wifi", "param", "exit"};
   wm.setMenu(menu);
+  wm.setWebServerCallback([&wm]() {
+    static const char* const blocked[] = {"/update", "/u", "/erase", "/info", "/i", "/restart", "/r"};
+    for (const char* uri : blocked)
+      wm.server->on(uri, HTTP_ANY, [&wm]() { wm.server->send(404, "text/plain", "Not found"); }, []() {});
+  });
 
   bool ok = forcePortal ? wm.startConfigPortal("GardenValve-Setup", SETUP_AP_PASSWORD)
                         : wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
@@ -575,8 +583,9 @@ void closeOtaWindow() {
   Serial.println("Network update window closed");
 }
 
-void setupOta() {
-  // Only firmware signed with our private key is accepted (this applies to every kind of update).
+// Only firmware signed with our private key is accepted, whatever way it arrives (network update window
+// or any other upload). This must run FIRST in setup(), before the setup portal can be opened.
+void installSignatureCheck() {
   static BearSSL::PublicKey signPubKey(SIGN_PUBKEY);
   static BearSSL::HashSHA256 signHash;
   static BearSSL::SigningVerifier signVerifier(&signPubKey);
@@ -586,7 +595,11 @@ void setupOta() {
     return;
   }
   Update.installSignature(&signHash, &signVerifier);
+  Serial.println("Firmware updates must be signed");
+}
 
+void setupOta() {
+  if (otaKeyBroken) return;
   ArduinoOTA.setHostname(settings.devId);
   randomOtaPassword();
   ArduinoOTA.onStart([]() {
@@ -613,6 +626,8 @@ void setup() {
   Serial.begin(115200);
   Serial.println();
   Serial.println("Garden valve controller " FW_VERSION);
+
+  installSignatureCheck();      // before anything can accept an upload (including the setup portal)
 
   LittleFS.begin();
   loadSettings();

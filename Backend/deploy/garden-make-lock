@@ -1,0 +1,17 @@
+#!/bin/bash
+# garden-make-lock: pin the backend's libraries to exact versions, with checksums.
+# Run on the server (needs internet) after a working install, as root:
+#     sudo /opt/garden-backend/deploy/garden-make-lock
+# Afterwards, install or reinstall with exactly those files:
+#     sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock
+set -euo pipefail
+APP="${1:-/opt/garden-backend}"
+cd "$APP"
+[ -x venv/bin/pip ] || { echo "No virtual environment in $APP/venv" >&2; exit 1; }
+./venv/bin/pip install --quiet --upgrade pip pip-tools
+./venv/bin/pip-compile --quiet --generate-hashes --strip-extras --output-file requirements.lock requirements.txt
+echo "Wrote $APP/requirements.lock ($(grep -c '^[A-Za-z0-9]' requirements.lock) packages)."
+echo "Install exactly these with:"
+echo "  $APP/venv/bin/pip install --require-hashes -r $APP/requirements.lock"
+echo "Check them for known problems (needs internet):"
+echo "  $APP/venv/bin/pip install pip-audit && $APP/venv/bin/pip-audit -r $APP/requirements.lock"

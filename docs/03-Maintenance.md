@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.3"}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.4"}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -47,7 +47,7 @@ noyyal-admin unblock all
 ```
 
 If you block yourself, use the command above from the server. To check that blocking works at all, open
-`https://<server>.<tailnet>.ts.net:8443/api/ip` from a phone on mobile data: you must see your own address.
+`https://<server>.<tailnet>.ts.net:8443/api/ip` from a phone on mobile data (it needs a sign-in: send `authorization: Bearer <token>`, see docs/01 step 6): you must see your own address.
 If it shows `"ip":null`, the Funnel proxy is not passing the caller's address; blocking by address is then inactive
 (the per-account lockout, 5 wrong passwords = 15 minutes, still works). Never "fix" this by trusting a header from the internet.
 
@@ -96,12 +96,18 @@ These keep other users and programs on the same server (for example FreePBX) awa
    sudo mount -o remount /proc && sudo systemctl daemon-reload && sudo systemctl restart systemd-logind
    ```
    Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
-3. **Pin the library versions** once the install works, so a later `pip install` cannot change them by surprise:
-   `sudo /opt/garden-backend/venv/bin/pip freeze | sudo tee /opt/garden-backend/requirements-lock.txt`, and use
-   `pip install -r requirements-lock.txt` when you reinstall. For a lock file that also checks file hashes, install `pip-tools` in a separate
-   virtual environment and run `pip-compile --generate-hashes requirements.txt -o requirements-lock.txt` (needs internet; I could not generate one here), then
-   `pip install --require-hashes -r requirements-lock.txt`. Now and then run `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit`
-   to see known problems in those libraries (needs internet).
+3. **Pin the library versions** (with checksums) once the install works, so a later `pip install` cannot change them by surprise.
+   The checksums depend on your Python version and platform, so they cannot ship with the project: create them on the server (needs internet):
+
+   ```bash
+   sudo /opt/garden-backend/deploy/garden-make-lock          # writes /opt/garden-backend/requirements.lock
+   sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock   # install exactly those
+   sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock
+   ```
+   Keep `requirements.lock` with your backup. Update the libraries on purpose now and then: delete the lock, run `garden-make-lock` again, run the tests (docs/01 step 2), then `pip-audit`.
+   Keep a copy of the exact `espota.py` you use (docs/05) alongside it.
+4. **Strong password hashes.** New passwords are stored with scrypt N=2^15, r=8, p=3 (32 MiB). Hashes made by older versions still work and are replaced by a
+   new one the next time that user signs in.
 
 ## Activity log
 
@@ -151,7 +157,8 @@ sudo -u garden sqlite3 /var/lib/garden/garden.db ".backup '/var/lib/garden/backu
 sudo systemctl stop garden-backend
 sudo cp ~/Backend-new/deploy/garden-backend.service /etc/systemd/system/ && sudo systemctl daemon-reload   # unit settings change between versions
 sudo cp -r ~/Backend-new/* /opt/garden-backend/
-sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirements.txt
+sudo /opt/garden-backend/venv/bin/pip install --upgrade pip
+sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirements.txt       # or: --require-hashes -r requirements.lock (see Server hardening, item 3)
 sudo chown -R root:root /opt/garden-backend
 cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
 sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 --no-pager
@@ -160,7 +167,10 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
-**Updating from 1.0.2:** only the backend and the broker configuration change. The firmware (still 1.0.2) and the app need no update.
+**Updating from 1.0.3 to 1.0.4:** the backend (new service file, stronger password hashes, request limits) and the **controller firmware** change. The firmware fix matters:
+until a controller runs 1.0.4, anyone who has joined its setup Wi-Fi (behind your `SETUP_AP_PASSWORD`) could upload unsigned firmware through the setup page.
+Controllers running 1.0.2 or 1.0.3 can be updated over the network with a signed 1.0.4 build (docs/05); the app needs no update.
+**Updating from 1.0.2:** the backend and the broker configuration change (and the firmware, as above).
 After the restart check that `/api/health` still says `"mqtt":true` and that running `noyyal-admin list` does not break it (the admin tools and the
 backend both log in as `backend`; the new client-id setting applies to port 8883 only).
 **Updating from 1.0.1 or older:** controllers running older firmware cannot be updated over the network to 1.0.2 (the update method changed):
@@ -230,6 +240,8 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | Symptom | Likely cause and fix |
 |---|---|
 | App cannot sign in, "secure connection failed" | Funnel off or wrong address: check `tailscale funnel status` and `/api/health` from a phone on mobile data |
+| The service does not start after an update | Remove these lines from `/etc/systemd/system/garden-backend.service` one at a time, then `sudo systemctl daemon-reload && sudo systemctl restart garden-backend`: `RestrictAddressFamilies`, `ProtectProc`, `SystemCallArchitectures`. Check `sudo journalctl -u garden-backend -n 30`. |
+| "Too many requests" in the app | One user sent more than 30 Start/Stop/settings requests in a minute. Wait a minute |
 | "Sign-in is limited for a few minutes" | The flood brake is on (see "Sign-in flood brake"). Wait; it ends by itself, or sign in from a phone that signed in during the last 30 days |
 | "This address is blocked" | `noyyal-admin unblock <ip>` (blocks last 24 hours unless you changed `GARDEN_IP_BLOCK_HOURS`) |
 | "Request too large" (413) | A request body over 32 KB was refused. Normal app use never does this |

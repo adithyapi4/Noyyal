@@ -55,12 +55,19 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Switch your home router off, power the controller on: nothing appears for about 4 minutes, then `GardenValve-Setup` appears (with a password). With the router starting slowly (about 150 s) the controller joins your Wi-Fi by itself and the setup network never appears.
 - [ ] A Start command with no duration (for example `mosquitto_pub ... '{"cmd":"on","id":"aaaaaaaa","exp":<future time>}'` as the backend) is refused with reason `bad` (valve stays closed).
 
+## D3. Setup portal and signing (join `GardenValve-Setup` from a PC or phone; hold D5 to GND at power-on to open it)
+- [ ] The Serial Monitor shows `Firmware updates must be signed` **before** the Wi-Fi/portal messages.
+- [ ] In the portal, `http://192.168.4.1/update`, `/u`, `/erase`, `/info` and `/restart` all answer "Not found" (404). The portal's main page shows only Wi-Fi, Setup and Exit.
+- [ ] `curl -s -o /dev/null -w '%{http_code}\n' -F "update=@garden_valve.ino.bin" http://192.168.4.1/u` prints `404` and the controller still runs the old firmware afterwards.
+- [ ] A network update with a **correctly built but unsigned** `.bin` (`noyyal-admin flash ... ` refuses it, so try `espota.py` by hand inside an open window) is rejected by the controller; its serial output shows an update error and the old firmware keeps running.
+
 ## E. Internet access and login
-- [ ] On mobile data, `/api/health` and `/api/ip` work; `/api/ip` shows `"ip_rules_active": true`.
+- [ ] On mobile data, `/api/health` shows only `{"ok":true}`; `/api/ip` with a sign-in token shows your address and `"ip_rules_active": true`, and without a token it says "Not signed in".
+- [ ] `curl -s http://127.0.0.1:8765/api/health` on the server shows `mqtt` and `version` as well.
 - [ ] Sign in from the app over mobile data.
 - [ ] Five wrong passwords from one address blocks it (use a spare phone or hotspot, not your main one).
 - [ ] Many wrong passwords sent at the same moment do not get more than 5 checks: from your PC, `for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' -H 'content-type: application/json' -d '{"username":"nobody","password":"x"}' https://<server>.<tailnet>.ts.net:8443/api/login & done; wait` shows at most five `401` and then `403`/`429`. (This blocks your own address for 24 h: use `noyyal-admin unblock` afterwards.)
-- [ ] `curl -s -H 'X-Forwarded-For: 1.2.3.4' https://<server>.<tailnet>.ts.net:8443/api/ip` still shows your real address.
+- [ ] The same `/api/ip` call (with your token) with `-H 'X-Forwarded-For: 1.2.3.4'` still shows your real address.
 - [ ] `noyyal-admin blocked` lists it, `noyyal-admin unblock <ip>` frees it.
 - [ ] A locked account says "try again in N seconds", and a user name that does not exist says the same after 5 tries.
 - [ ] Five wrong "current password" entries in Change password block the address too, and `noyyal-admin audit` shows them as "Wrong current password".
@@ -74,6 +81,9 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] About 10 minutes after the last attempt the brake ends by itself.
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @<a 100 KB file> https://<server>.<tailnet>.ts.net:8443/api/login` prints `413`.
 - [ ] `ls -ld /var/lib/garden` shows `drwx------` and `ls -l /var/lib/garden` only `-rw-------`.
+- [ ] One user pressing Start/Stop (or saving settings) more than 30 times in a minute gets "Too many requests"; normal use never does.
+- [ ] `sudo sqlite3 /var/lib/garden/garden.db "select substr(pw_hash,1,18) from users"` shows `scrypt$32768$8$3$` for users who signed in or changed their password since 1.0.4.
+- [ ] `systemctl show garden-backend -p ProtectProc -p RestrictAddressFamilies` shows `invisible` and the four families, and the service is running (`systemctl is-active garden-backend`).
 
 ## F. Users and permissions
 - [ ] A new regular user sees no systems.

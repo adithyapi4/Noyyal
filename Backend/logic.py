@@ -35,7 +35,10 @@ _PW_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"   # no look-alike characters (e
 
 
 # ---------------------------------------------------------------- passwords
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
+# N=2^15, r=8, p=3 uses 32 MiB and is equivalent to the OWASP minimum for scrypt. Old hashes (N=2^14, p=1)
+# still verify and are replaced by a new one at the next successful sign-in (needs_rehash).
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 15, 8, 3
+_SCRYPT_MAXMEM = 80 * 1024 * 1024        # also the limit for a stored hash: N up to 2^16 with r=8 (64 MiB)
 
 
 def _b64(raw: bytes) -> str:
@@ -49,7 +52,7 @@ def _unb64(text: str) -> bytes:
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
     dk = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R,
-                        p=_SCRYPT_P, dklen=32)
+                        p=_SCRYPT_P, dklen=32, maxmem=_SCRYPT_MAXMEM)
     return "scrypt$%d$%d$%d$%s$%s" % (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P, _b64(salt), _b64(dk))
 
 
@@ -59,15 +62,24 @@ def verify_password(password: str, stored: str) -> bool:
         if scheme != "scrypt":
             return False
         # a tampered database must not be able to make a login use huge amounts of CPU/memory
-        if not (2 ** 10 <= int(n) <= 2 ** 17 and int(n) & (int(n) - 1) == 0
-                and 1 <= int(r) <= 16 and 1 <= int(p) <= 16):
+        if not (2 ** 10 <= int(n) <= 2 ** 16 and int(n) & (int(n) - 1) == 0
+                and 1 <= int(r) <= 8 and 1 <= int(p) <= 8):
             return False
         expected = _unb64(dk)
         got = hashlib.scrypt(password.encode(), salt=_unb64(salt), n=int(n), r=int(r),
-                             p=int(p), dklen=len(expected))
+                             p=int(p), dklen=len(expected), maxmem=_SCRYPT_MAXMEM)
     except (ValueError, TypeError):
         return False
     return hmac.compare_digest(got, expected)
+
+
+def needs_rehash(stored: str) -> bool:
+    """True when this stored hash was made with weaker settings than the current ones."""
+    try:
+        scheme, n, r, p, _salt, _dk = stored.split("$")
+        return scheme == "scrypt" and (int(n), int(r), int(p)) < (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+    except ValueError:
+        return False
 
 
 # Verified against when the username does not exist, so a wrong username and a

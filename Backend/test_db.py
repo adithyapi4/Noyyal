@@ -179,6 +179,30 @@ class KnownAddressAndTrimTests(Base):
             self.assertEqual(db.audit_trim(con, 20), 0)
             self.assertEqual(db.audit_trim(con, 100), 0)
 
+    def test_audit_trim_removes_routine_lines_first(self):
+        with db.connect() as con:
+            db.audit_add(con, 1000, "alice", "login")                  # oldest, but a security line
+            db.audit_add(con, 1001, "system", "ip_blocked")
+            for i in range(10):
+                db.audit_add(con, 1100 + i, "bob", "valve_command")
+            db.audit_add(con, 1200, "admin", "user_created")
+            self.assertEqual(db.audit_trim(con, 8), 5)
+            left = [r["action"] for r in con.execute("SELECT action FROM audit ORDER BY id")]
+            self.assertIn("login", left)
+            self.assertIn("ip_blocked", left)
+            self.assertIn("user_created", left)
+            self.assertEqual(left.count("valve_command"), 5)
+
+    def test_audit_trim_falls_back_to_oldest_of_any_kind(self):
+        with db.connect() as con:
+            for i in range(6):
+                db.audit_add(con, 1000 + i, "alice", "login")
+            db.audit_add(con, 1100, "bob", "valve_command")
+            self.assertEqual(db.audit_trim(con, 3), 4)
+            left = [r["ts"] for r in con.execute("SELECT ts FROM audit ORDER BY id")]
+            self.assertEqual(len(left), 3)
+            self.assertEqual(left, [1003, 1004, 1005])      # the routine line went first, then the oldest logins
+
 
 if __name__ == "__main__":
     unittest.main()

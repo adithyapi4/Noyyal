@@ -1,4 +1,4 @@
-# Noyyal 1.0.3
+# Noyyal 1.0.4
 
 A home garden watering system you own end to end.
 
@@ -52,6 +52,8 @@ A home garden watering system you own end to end.
 * App to server: HTTPS (Tailscale Funnel). Sign-in with short-lived tokens; per-account lockout; **an address is blocked for 24 hours after 5 wrong passwords** (IPv6 by /64), including wrong "current password" entries; request bodies over 32 KB are refused.
 * Sign-in flood brake: if sign-ins fail in bulk (60 in 10 minutes, from anyone), only addresses that signed in during the last 30 days can try for 10 minutes, so made-up user names from many addresses cannot exhaust the server. Failed sign-ins for unknown names are logged in sampled form and the activity log has a hard size cap.
 * Broker: controllers connect with TLS 1.2 on the **LAN card only**, and a controller cannot take another client's MQTT client id (the backend's, for example).
+* Firmware is accepted only if signed, from the very first moment after power-on (including while the setup page is open), and the setup page's upload, erase, info and restart pages are disabled.
+* Passwords are stored with scrypt (32 MiB, OWASP-equivalent); a signed-in user is limited to 30 Start/Stop/settings requests per minute; the public health endpoint reveals nothing but "ok".
 * Controller setup Wi-Fi (`GardenValve-Setup`) is **password protected**, and the saved controller password is never shown on the setup page.
 * Server: the database folder is private to the service user and the service runs with extra systemd restrictions (docs/03, "Server hardening").
 * **Signed firmware updates**: a controller installs a network update only if it is signed with your private key (which never leaves your PC). Updates are closed by default: the backend opens a 5-minute window with a one-time password for each update (docs/05). There is no shared OTA password.
@@ -63,4 +65,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.3 (see `CHANGELOG.md`). The backend `/api/health` reports it. The controller firmware and the app are unchanged since 1.0.2, so a controller still reports `fw` 1.0.2.
+1.0.4 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app is unchanged since 1.0.2.

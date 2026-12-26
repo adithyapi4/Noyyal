@@ -3,7 +3,7 @@
 OTA ("over the air") sends a new firmware to a controller over your LAN. **Flashing is done from the server, never from the app.**
 The valve is closed while the controller updates.
 
-Two protections work together (Noyyal 1.0.2):
+Two protections work together (since Noyyal 1.0.2):
 
 * **Signed firmware.** A controller installs a network update only if it carries a signature made with your **private signing key**.
   The matching public key is inside the controller (`sign_key.h`). The private key stays on your PC, never on the server, so even
@@ -13,7 +13,7 @@ Two protections work together (Noyyal 1.0.2):
   shared OTA password any more, in the firmware or on the server.
 
 **One-time requirements**
-1. The controller already runs Noyyal 1.0.2 firmware (with your `sign_key.h`) flashed over **USB** once (docs/06).
+1. The controller already runs Noyyal 1.0.2 or newer firmware (with your `sign_key.h`) flashed over **USB** once (docs/06).
 2. The server has `espota.py` (A2 below).
 3. You made a signing key pair and keep `private.key` safe (A1).
 
@@ -60,7 +60,7 @@ In the same folder as `espota.py` there is `signing.py`; you need that one on yo
 ## B. Build and sign the firmware (on your PC)
 
 1. Arduino IDE, with the board settings from docs/06 (**Flash Size must be "4MB (FS:1MB OTA:~1019KB)"**).
-2. Raise `FW_VERSION` in `garden_valve.ino` (for example `"1.0.3"`) so you can see the update worked.
+2. Raise `FW_VERSION` in `garden_valve.ino` (for example `"1.0.5"`) so you can see the update worked.
 3. Menu **Sketch, Export Compiled Binary**.
 4. In the sketch folder open the `build` folder and find **`garden_valve.ino.bin`**. Use that one.
    Do **not** use `garden_valve.ino.with_bootloader.bin`: it is only for USB and the server refuses it.
@@ -118,7 +118,7 @@ Do one controller at a time and check it in the app before doing the next.
 ## E. Good habits and limits
 
 * Test a new build on a spare controller or with the valve disconnected first.
-* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.3.bin.signed`) so you can roll back.
+* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.4.bin.signed`) so you can roll back.
   There is **no rollback protection**: anyone who has an old signed file and gets the update window opened could install it. The window only opens when the backend asks, so this needs the server too.
 * A broker key change (`garden-make-cert --renew`) requires re-flashing **every** controller with the new `server_key.h` over USB. Until then they cannot connect to the
   broker, so the update window cannot be opened. Do not renew the key unless you must.

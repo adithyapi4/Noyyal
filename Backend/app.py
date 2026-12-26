@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -45,6 +45,13 @@ DEFAULT_ON_SEC = 600              # used when the app does not say how long to w
 throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
 event_limiter = logic.RateLimiter(max_events=30, window_sec=3600)   # watering events per system per hour
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
+# A signed-in user may send at most this many Start/Stop/settings requests per minute.
+user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
+
+
+def rate_limit_user(user):
+    if not user_limiter.allow(user["id"]):
+        raise HTTPException(429, "Too many requests. Wait a moment and try again")
 MAX_BODY_BYTES = 32 * 1024              # larger request bodies are refused with 413
 
 # An address with this many failed logins inside 24 hours is blocked (an IPv6 address counts as its
@@ -638,6 +645,13 @@ def login(body: LoginIn, request: Request):
         ip_ok(ipk)
         note_known_address(ip)
         audit(key, "login", ip=ip)
+        if logic.needs_rehash(row["pw_hash"]):          # an older, weaker hash: replace it now
+            try:
+                with db.connect() as con:
+                    con.execute("UPDATE users SET pw_hash=? WHERE id=?",
+                                (logic.hash_password(body.password), row["id"]))
+            except Exception:
+                log.exception("Could not upgrade a password hash")
         with db.connect() as con:
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
@@ -716,16 +730,19 @@ def device_view(row, user=None):
 
 
 @app.get("/api/ip")
-def my_address(request: Request):
-    """Shows the caller the address this server sees. Use it once to check that per-IP
-    blocking can work: open it from a phone on mobile data."""
+def my_address(request: Request, user=Depends(current_user)):
+    """Shows a signed-in user the address this server sees. Use it to check that per-IP
+    blocking can work: call it from a phone on mobile data."""
     ip = client_ip(request)
     return {"ip": ip, "ip_rules_active": ip is not None}
 
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "mqtt": bridge.connected(), "version": VERSION}
+def health(request: Request):
+    """Public: only "ok". Asked from this machine itself (no forwarded address), the details too."""
+    if client_ip(request) is None:
+        return {"ok": True, "mqtt": bridge.connected(), "version": VERSION}
+    return {"ok": True}
 
 
 @app.get("/api/devices")
@@ -801,6 +818,7 @@ def delete_device(dev_id: str, user=Depends(require_admin)):
 
 @app.post("/api/devices/{dev_id}/valve")
 def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
+    rate_limit_user(user)
     row = get_device(user, dev_id)
     if body.action == "on":
         _, online, _ = bridge.snapshot(dev_id)
@@ -836,6 +854,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
 
 @app.put("/api/devices/{dev_id}/config")
 def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
+    rate_limit_user(user)
     row = get_device(user, dev_id)
     # Everyone who can see a system may edit its schedules. The safety cap
     # (maximum water time), the name and the timezone are admin-only.

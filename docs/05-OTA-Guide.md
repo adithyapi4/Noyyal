@@ -62,7 +62,7 @@ In the same folder as `espota.py` there is `signing.py`; you need that one on yo
 ## B. Build and sign the firmware (on your PC)
 
 1. Arduino IDE, with the board settings from docs/06 (**Flash Size must be "4MB (FS:1MB OTA:~1019KB)"**).
-2. Raise `FW_VERSION` in `garden_valve.ino` (for example `"1.0.11"`) so you can see the update worked.
+2. Raise `FW_VERSION` in `garden_valve.ino` (for example `"1.0.12"`) so you can see the update worked.
 3. Menu **Sketch, Export Compiled Binary**.
 4. In the sketch folder open the `build` folder and find **`garden_valve.ino.bin`**. Use that one.
    Do **not** use `garden_valve.ino.with_bootloader.bin`: it is only for USB and the server refuses it.
@@ -122,7 +122,7 @@ Do one controller at a time and check it in the app before doing the next.
 ## E. Good habits and limits
 
 * Test a new build on a spare controller or with the valve disconnected first.
-* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.11.bin.signed`) so you can roll back.
+* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.12.bin.signed`) so you can roll back.
   There is **no rollback protection** in the firmware itself: anyone who has an old signed file and gets the update window opened could install it. The window only opens when the backend asks, so this needs the server too.
   The ESP8266 has no secure place to keep a "minimum version", so the practical protection is **key rotation** (below).
 * **Key rotation, when a release fixes a security hole:** make a second key pair (`openssl genrsa`, docs/07), put its public key in `sign_key.h` and build the

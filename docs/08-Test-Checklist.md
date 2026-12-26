@@ -145,6 +145,11 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Create and delete a system on a slow connection: the app waits (up to 90 s) instead of saying "server did not answer".
 - [ ] Typing `NaN` or `Infinity` as a number in the settings dialog or the schedule editor shows the "enter a number" message instead of crashing.
 - [ ] After restarting the backend while a controller's valve was open and reported earlier, no "Finished (timer)" notification arrives.
+- [ ] Two phones open the same system. On phone A open a schedule to edit it and wait; on phone B change a setting and save; then save on A: A is told the settings changed and nothing is overwritten (also for the system settings dialog).
+- [ ] Press Start, and while it is still working press Stop: Stop reacts at once.
+- [ ] A run started by "Catch up after a restart" shows "Resumed by a schedule after a restart".
+- [ ] Your own row in the Users tab has no "Set password" or "Delete user".
+- [ ] Typing the server address as `HTTPS://name.ts.net:8443` works; `http://...` is refused.
 - [ ] `mosquitto_pub -h <server LAN ip> -p 8883 --cafile /etc/mosquitto/certs/garden.crt --insecure -u backend -P <backend password> -t garden/x/cmd -m '{}'` is **refused** (not authorised): the `backend` login works only on port 1883.
 - [ ] `ls -l /etc/mosquitto/passwd /etc/mosquitto/passwd-backend` show `-rw-r----- mosquitto mosquitto`, also after you follow docs/07 section 2 to change the backend password. The broker keeps running afterwards.
 - [ ] Sign in on two phones, sign out on one right after it refreshed: the other phone stays signed in; the signed-out token cannot be reused.

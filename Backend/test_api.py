@@ -161,6 +161,20 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.put(f"/api/users/{users['admin']}/password", headers=ha,
                                     json={"admin_password": PW, "new_password": NEW_PW}).status_code, 400)
 
+    def test_huge_ids_are_422_not_500(self):
+        ha, _ = self.auth("admin")
+        big = 2 ** 70
+        self.assertEqual(self.c.delete(f"/api/users/{big}", headers=ha).status_code, 422)
+        self.assertEqual(self.c.put(f"/api/users/{big}/password", headers=ha,
+                                    json={"admin_password": PW, "new_password": NEW_PW}).status_code, 422)
+        self.assertEqual(self.c.put(f"/api/users/{big}/devices", headers=ha, json={"device_ids": []}).status_code, 422)
+
+    def test_creating_the_same_user_twice_is_409(self):
+        ha, _ = self.auth("admin")
+        body = {"username": "dupuser", "password": NEW_PW}
+        self.assertEqual(self.c.post("/api/users", headers=ha, json=body).status_code, 201)
+        self.assertEqual(self.c.post("/api/users", headers=ha, json=body).status_code, 409)
+
     def test_bad_query_values_and_lone_surrogates_are_422_not_500(self):
         ha, _ = self.auth("admin")
         for q in ("before=99999999999999999999999", "limit=0", "limit=100000", "before=-1"):

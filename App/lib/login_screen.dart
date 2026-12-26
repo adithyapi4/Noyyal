@@ -40,8 +40,13 @@ class _LoginScreenState extends State<LoginScreen> {
   String? _normalizeUrl(String raw) {
     var u = raw.trim();
     if (u.isEmpty) return null;
-    if (u.startsWith('http://')) return null; // the app only talks over HTTPS
-    if (!u.startsWith('https://')) u = 'https://$u';
+    final lower = u.toLowerCase();
+    if (lower.startsWith('http://')) return null; // the app only talks over HTTPS
+    if (lower.startsWith('https://')) {
+      u = 'https://${u.substring(8)}'; // HTTPS:// typed in capitals
+    } else {
+      u = 'https://$u';
+    }
     while (u.endsWith('/')) {
       u = u.substring(0, u.length - 1);
     }

@@ -43,17 +43,19 @@ class Push {
       final fm = FirebaseMessaging.instance;
       final settings = await fm.requestPermission();
       if (settings.authorizationStatus == AuthorizationStatus.denied) return;
-      final token = await fm.getToken();
-      if (token == null) return;
-      _token = token;
-      await Api.instance.registerPushToken(token);
-
+      // Listen for token changes FIRST: if the first token is not ready yet (or giving it to the backend
+      // fails), a later refresh must still reach the backend.
       _refreshSub ??= fm.onTokenRefresh.listen((t) async {
         _token = t;
         try {
           await Api.instance.registerPushToken(t);
         } catch (_) {}
       });
+      final token = await fm.getToken();
+      if (token != null) {
+        _token = token;
+        await Api.instance.registerPushToken(token);
+      }
       _msgSub ??= FirebaseMessaging.onMessage.listen((m) {
         final n = m.notification;
         if (n == null) return;

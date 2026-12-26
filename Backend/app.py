@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import subprocess
 import threading
 import time
@@ -18,7 +19,7 @@ from typing import Literal
 
 import jwt
 import paho.mqtt.client as mqtt
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -34,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.11"
+VERSION = "1.0.12"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -797,6 +798,19 @@ def login(body: LoginIn, request: Request):
         flood.refused()                 # refused before any password check: it costs almost nothing
         raise HTTPException(429, f"Sign-in is limited for a few minutes. Try again in {max(1, busy // 60)} minute(s)")
     ipk = reserve_ip(ip)
+
+    begun = [False]     # has the per-name throttle counted this attempt?
+
+    def verify(pw, pw_hash):
+        # An error that is no verdict about the password (the server being busy, a database error) must
+        # not count against the caller's address or the name.
+        try:
+            return check_password(pw, pw_hash)
+        except Exception:
+            ip_ok(ipk)
+            if begun[0]:
+                throttle.refund(lock_key)
+            raise
     key = body.username.strip().lower()
     valid_name = bool(logic.USERNAME_RE.fullmatch(key))
     shown = key if valid_name else "invalid-name"       # what may appear in logs
@@ -810,23 +824,29 @@ def login(body: LoginIn, request: Request):
     lock_key = f"{key}|{logic.ip_key(ip)}" if ip else key
     if name_fails.is_full(key) and not is_known_address(ip):
         # Many failures for this name from all over: only addresses that signed in before may try.
-        check_password(body.password, logic.DUMMY_HASH)
+        verify(body.password, logic.DUMMY_HASH)
         flood_failure()
         ip_failed(ipk)
         raise HTTPException(429, "Too many attempts. Try again later")
     wait = throttle.begin(lock_key)
     if wait:
         # Same work as a real attempt, so a locked name cannot be told apart by speed.
-        check_password(body.password, logic.DUMMY_HASH)
+        verify(body.password, logic.DUMMY_HASH)
         flood_failure()
         log.warning("Login attempt for locked account %r from %s", shown, ip or "unknown address")
         ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
+    begun[0] = True
     row = None
     if valid_name:
-        with db.connect() as con:
-            row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
-    ok = check_password(body.password, row["pw_hash"] if row else logic.DUMMY_HASH)
+        try:
+            with db.connect() as con:
+                row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
+        except Exception:
+            ip_ok(ipk)
+            throttle.refund(lock_key)
+            raise
+    ok = verify(body.password, row["pw_hash"] if row else logic.DUMMY_HASH)
     if row and ok:
         throttle.success(lock_key)
         ip_ok(ipk)
@@ -1219,19 +1239,23 @@ def create_user(body: UserCreateIn, admin=Depends(require_admin)):
     if not logic.USERNAME_RE.fullmatch(name):
         raise HTTPException(422, "Username must be 3-32 characters: a-z 0-9 . _ -")
     policy(body.password, name)
-    with db.connect() as con:
-        if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
-            raise HTTPException(409, "That username is taken")
-        cur = con.execute(
-            "INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES (?,?,0,?)",
-            (name, logic.hash_password(body.password), int(time.time())))
-        view = _user_view(con, _user_row(con, cur.lastrowid))
+    pw_hash = hash_password(body.password)            # before the database is opened: hashing waits for a slot
+    try:
+        with db.connect() as con:
+            if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+                raise HTTPException(409, "That username is taken")
+            cur = con.execute(
+                "INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES (?,?,0,?)",
+                (name, pw_hash, int(time.time())))
+            view = _user_view(con, _user_row(con, cur.lastrowid))
+    except sqlite3.IntegrityError:                    # two requests with the same name at the same moment
+        raise HTTPException(409, "That username is taken")
     audit(admin["username"], "user_created", user=name)
     return view
 
 
 @app.delete("/api/users/{user_id}", status_code=204)
-def delete_user(user_id: int, admin=Depends(require_admin)):
+def delete_user(user_id: int = Path(ge=1, le=2 ** 62), admin=Depends(require_admin)):
     if user_id == admin["id"]:
         raise HTTPException(400, "You cannot delete your own account")
     with db.connect() as con:
@@ -1242,7 +1266,7 @@ def delete_user(user_id: int, admin=Depends(require_admin)):
 
 
 @app.put("/api/users/{user_id}/devices")
-def set_user_devices(user_id: int, body: UserDevicesIn, admin=Depends(require_admin)):
+def set_user_devices(body: UserDevicesIn, user_id: int = Path(ge=1, le=2 ** 62), admin=Depends(require_admin)):
     """Choose exactly which systems this user can see (replaces the previous list)."""
     with db.connect() as con:
         row = _user_row(con, user_id)
@@ -1259,7 +1283,8 @@ def set_user_devices(user_id: int, body: UserDevicesIn, admin=Depends(require_ad
 
 
 @app.put("/api/users/{user_id}/password", status_code=204)
-def reset_password(user_id: int, body: PasswordResetIn, request: Request, admin=Depends(require_admin)):
+def reset_password(body: PasswordResetIn, request: Request, user_id: int = Path(ge=1, le=2 ** 62),
+                   admin=Depends(require_admin)):
     # A stolen 30-minute token must not turn into a permanent takeover: the admin proves it is them,
     # through the same attempt limits as a password change. Your own password goes through /api/me/password.
     if user_id == admin["id"]:

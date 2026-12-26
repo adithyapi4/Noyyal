@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.12
+Twelfth round of review fixes: **backend and app** (firmware only gets its version number: re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
+* **The app no longer overwrites someone else's settings.** The screen refreshes every few seconds, also while an edit dialog is open, so a stale edit used to go out with the fresh version number and pass the server's check. The version is now taken before the dialog opens and the save is refused (with a message and a refresh) if the settings changed meanwhile. This also fixes "Delete" removing the wrong schedule after a change. Schedule toggles and the system-settings dialog use the same rule.
+* **`create_user` really uses the shared hashing limiter** (the 1.0.11 change missed this call). A test now fails if anything in `app.py` calls `logic.hash_password` directly. Two requests that create the same name at the same moment give 409, not 500.
+* **Stop is always enabled** in the app, even while a Start or a save is waiting.
+* **Catch-up runs say so** ("Resumed by a schedule after a restart") instead of "Started manually".
+* **Huge numeric ids** in `/api/users/{id}...` give 422 instead of a 500.
+* **Activity log:** promote, demote and unblock lines now name the user or address.
+* **Sign-in:** an error that is no verdict about the password (the server being busy, a database error) no longer counts against the caller's address or the name's attempts. A test checks that eight "busy" answers in a row leave the address unblocked.
+* **Name brake can no longer be wiped by junk names:** when the table of counted names is full, the names with the fewest failures are dropped first, so thousands of made-up names cannot erase the count for `admin`. Test: 6000 junk names, `admin`'s eight earlier failures stay.
+* **App, small:** no "Set password" on your own row (the server always refused it); a server address typed as `HTTPS://...` works; a 404 on refresh leaves the screen only when it is the one in front, not an open dialog; push-token refreshes are listened for even if the first token is not ready.
+* Not changed (by choice): the filesystem-update (`U_FS`) signature question (run the docs/08 test), `/api/health` detail behind Funnel (run the `/api/ip` check once from mobile data after deploying), the sudo helper, plaintext controller credentials and the MD5-based update password (all documented).
+* Not compiled: I have no Dart or ESP8266 toolchain here. The app changes are small, but `flutter analyze` on your PC is the first thing to run (docs/02).
+
 ## 1.0.11
 Eleventh round of review fixes: **backend, broker configuration, firmware (1.0.11) and docs** (no app change). Nothing has been deployed yet, so use this build as it is. Upgrade steps: docs/03.
 * **Separate broker logins per port** (`per_listener_settings true`): the full-access `backend` login now exists only for port 1883 (this machine); controllers' logins only for 8883 (the LAN). New files `deploy/mosquitto-acl-backend` and `/etc/mosquitto/passwd-backend`; `/etc/mosquitto/passwd` now holds only controllers. I could not run Mosquitto: use the new docs/08 line that checks `backend` is refused on 8883.

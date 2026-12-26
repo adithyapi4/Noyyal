@@ -677,6 +677,33 @@ class VersionConsistency(unittest.TestCase):
         self.assertTrue(has("CHANGELOG.md", r"## %s\n"))
 
 
+class Round12Tests(unittest.TestCase):
+    def test_flooding_with_made_up_names_does_not_wipe_a_real_names_failures(self):
+        f = logic.FailCounter(max_fails=10, window_sec=900, max_keys=5000)
+        for i in range(8):
+            f.reserve("admin", now=1000 + i)
+        for i in range(6000):
+            f.reserve(f"junk{i}", now=1010 + i / 10000)          # one attempt each, all newer than admin's
+        self.assertTrue(f.reserve("admin", now=1020))     # 9th
+        self.assertTrue(f.reserve("admin", now=1021))     # 10th
+        self.assertTrue(f.is_full("admin", now=1022), "admin's earlier failures were forgotten")
+
+    def test_promote_demote_and_unblock_lines_name_their_subject(self):
+        def line(action, **d):
+            return logic.audit_line({"id": 1, "action": action, "actor": "cli:root", "detail": d, "ts": 1000}, 1000)
+        for action, d, word in (("user_promoted", {"user": "alice"}, "alice"),
+                                ("user_demoted", {"user": "alice"}, "alice"),
+                                ("ip_unblocked", {"ip": "1.2.3.4"}, "1.2.3.4")):
+            self.assertIn(word, line(action, **d)["text"], action)
+
+    def test_every_password_hash_in_app_goes_through_the_limiter(self):
+        import os
+        import re
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")).read()
+        calls = [m.start() for m in re.finditer(r"logic\.hash_password\(", src)]
+        self.assertEqual(len(calls), 1, "only the wrapper may call logic.hash_password")
+
+
 class PasswordHashUpgradeTests(unittest.TestCase):
     def test_new_hash_uses_current_parameters(self):
         h = logic.hash_password("correct horse battery")

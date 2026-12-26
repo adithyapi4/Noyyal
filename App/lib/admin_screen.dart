@@ -361,7 +361,9 @@ class _UsersTabState extends State<_UsersTab> {
                           itemBuilder: (_) => [
                             if (!u.isAdmin)
                               const PopupMenuItem(value: 'systems', child: Text('Choose systems')),
-                            const PopupMenuItem(value: 'password', child: Text('Set password')),
+                            // your own password: Account, Change password (the server refuses it here)
+                            if (u.id != myId)
+                              const PopupMenuItem(value: 'password', child: Text('Set password')),
                             if (u.id != myId)
                               const PopupMenuItem(value: 'delete', child: Text('Delete user')),
                           ],

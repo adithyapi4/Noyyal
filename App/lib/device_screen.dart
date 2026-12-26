@@ -62,7 +62,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.status == 404) {
-        Navigator.of(context).pop(); // removed, or no longer shared with you
+        // removed, or no longer shared with you. Leave this screen, but only if it is the one in front:
+        // with a dialog open, pop() would close the dialog instead.
+        if (ModalRoute.of(context)?.isCurrent ?? false) Navigator.of(context).pop();
         return;
       }
       setState(() => _error = e.message);
@@ -103,7 +105,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
       int? maxRunSec,
       int? maxDailySec,
       bool? catchUp,
-      List<Schedule>? schedules}) async {
+      List<Schedule>? schedules,
+      int? baseVer}) async {
     setState(() => _busy = true);
     try {
       final d = await Api.instance
@@ -113,7 +116,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
               maxDailySec: maxDailySec,
               catchUp: catchUp,
               schedules: schedules,
-              baseVer: _d.config.version);
+              baseVer: baseVer ?? _d.config.version);
       if (mounted) {
         setState(() {
           _d = d;
@@ -131,6 +134,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
 
   // ------------------------------------------------------------ schedules
   Future<void> _editSchedule(int? index) async {
+    // The settings this edit starts from. The screen refreshes itself every few seconds, also while the
+    // dialog is open: if someone else saved in the meantime, this edit is stale and must not go out.
+    final baseVer = _d.config.version;
     final list = _d.config.schedules;
     final initial = index == null
         ? Schedule(en: true, days: 127, h: 6, m: 0, dur: min(600, _d.config.maxRunSec))
@@ -144,6 +150,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
       ),
     );
     if (result == null) return;
+    if (_d.config.version != baseVer) {
+      _snack('The settings were changed by someone else while you were editing. Look at them and try again.');
+      await _refresh();
+      return;
+    }
     final updated = list.map((s) => s.copy()).toList();
     if (result.delete) {
       updated.removeAt(index!);
@@ -152,17 +163,19 @@ class _DeviceScreenState extends State<DeviceScreen> {
     } else {
       updated[index] = result.schedule!;
     }
-    await _saveConfig(schedules: updated);
+    await _saveConfig(schedules: updated, baseVer: baseVer);
   }
 
   Future<void> _toggleSchedule(int index, bool enabled) async {
+    final baseVer = _d.config.version;
     final updated = _d.config.schedules.map((s) => s.copy()).toList();
     updated[index].en = enabled;
-    await _saveConfig(schedules: updated);
+    await _saveConfig(schedules: updated, baseVer: baseVer);
   }
 
   // ------------------------------------------------------------ admin settings
   Future<void> _editSettings() async {
+    final baseVer = _d.config.version; // the settings this edit starts from (see _editSchedule)
     final name = TextEditingController(text: _d.name);
     final maxMin = TextEditingController(text: fmtMinutes(_d.config.maxRunSec));
     final maxDayH = TextEditingController(text: fmtHours(_d.config.maxDailySec));
@@ -233,11 +246,17 @@ class _DeviceScreenState extends State<DeviceScreen> {
       _snack('Enter the maximum water per day as a number of hours');
       return;
     }
+    if (_d.config.version != baseVer) {
+      _snack('The settings were changed by someone else while you were editing. Look at them and try again.');
+      await _refresh();
+      return;
+    }
     await _saveConfig(
       name: newName.isEmpty ? null : newName,
       maxRunSec: (minutes * 60).round(),
       maxDailySec: (hours * 3600).round(),
       catchUp: catchUp,
+      baseVer: baseVer,
     );
   }
 
@@ -276,7 +295,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
       color = cs.error;
     } else if (s.isOn) {
       title = 'Watering · ${fmtClock(_remaining)} left';
-      detail = s.source == 'schedule' ? 'Started by a schedule' : 'Started manually';
+      detail = switch (s.source) {
+        'schedule' => 'Started by a schedule',
+        'catchup' => 'Resumed by a schedule after a restart',
+        _ => 'Started manually',
+      };
       icon = Icons.water_drop;
       color = cs.primary;
     } else {
@@ -354,8 +377,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: FilledButton.tonalIcon(
-                    // Always available: stopping is the safe action, even if the status is unclear.
-                    onPressed: _busy ? null : () => _command(() => Api.instance.valveOff(_d.id)),
+                    // Always available, even while another request is waiting: stopping is the safe action.
+                    onPressed: () => _command(() => Api.instance.valveOff(_d.id)),
                     icon: const Icon(Icons.stop),
                     label: const Text('Stop'),
                   ),

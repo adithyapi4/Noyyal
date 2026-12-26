@@ -462,6 +462,11 @@ def audit_line(row, now):
         text = {"system_created": f"{who} added the system {name}",
                 "system_deleted": f"{who} deleted the system {name}",
                 "system_password_rotated": f"{who} reset the controller password of {name}"}[a]
+    elif a in ("user_promoted", "user_demoted", "ip_unblocked"):
+        kind = "admin"
+        text = {"user_promoted": f"{who} made {d.get('user', 'a user')} an administrator",
+                "user_demoted": f"{who} made {d.get('user', 'a user')} a regular user",
+                "ip_unblocked": f"{who} unblocked the address {d.get('ip', '?')}"}[a]
     elif a in ("user_created", "user_deleted", "user_password_reset", "user_access_changed",
                "password_changed"):
         kind = "admin"
@@ -566,6 +571,13 @@ class LoginThrottle:
         with self._lock:
             self._d.pop(key, None)
 
+    def refund(self, key):
+        """Give back an attempt that begin() counted but that never got a verdict (the server was busy)."""
+        with self._lock:
+            entry = self._d.get(key)
+            if entry and entry[0] > 0:
+                entry[0] -= 1
+
 
 class FailCounter:
     """Counts attempts per key inside a rolling window (thread safe).
@@ -583,9 +595,12 @@ class FailCounter:
         return [t for t in self._d.get(key, []) if now - t < self.window_sec]
 
     def _bound(self):
-        if len(self._d) > self.max_keys:          # bound memory: forget the stalest keys
-            stale = sorted(self._d, key=lambda k: self._d[k][-1])
-            for k in stale[: len(self._d) - self.max_keys]:
+        if len(self._d) > self.max_keys:
+            # Bound memory. Forget the keys with the FEWEST attempts first (oldest among those): made-up
+            # names that each failed once go before a real name that has piled up failures, so flooding
+            # with junk cannot wipe out the count for "admin".
+            weakest = sorted(self._d, key=lambda k: (len(self._d[k]), self._d[k][-1]))
+            for k in weakest[: len(self._d) - self.max_keys]:
                 del self._d[k]
 
     def reserve(self, key, now=None):

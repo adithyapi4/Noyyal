@@ -1696,5 +1696,49 @@ class Round27Tests(unittest.TestCase):
         self.assertIn("Rotate password", add)
 
 
+class Round28Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_413_answer_has_the_safety_headers(self):
+        import asyncio
+        sent = []
+
+        async def send(msg):
+            sent.append(msg)
+
+        async def inner(scope, receive, send):
+            raise AssertionError("must not be reached")
+
+        async def receive():
+            return {"type": "http.request", "body": b"x" * 100, "more_body": False}
+
+        wrapped = logic.BodyLimit(inner, limit=10)
+        scope = {"type": "http", "headers": [(b"content-length", b"100")]}
+        asyncio.run(wrapped(scope, receive, send))
+        self.assertEqual(sent[0]["status"], 413)
+        headers = dict(sent[0]["headers"])
+        self.assertEqual(headers[b"cache-control"], b"no-store")
+        self.assertEqual(headers[b"x-content-type-options"], b"nosniff")
+
+    def test_the_bridge_disconnects_before_stopping_its_loop(self):
+        stop = self._read("app.py").split("    def stop(self):")[1].split("    def connected")[0]
+        self.assertLess(stop.index("self.client.disconnect()"), stop.index("self.client.loop_stop()"))
+
+    def test_a_failed_login_leaves_nothing_behind(self):
+        dart = self._read("..", "App", "lib", "api.dart")
+        login = dart.split("Future<void> login(")[1].split("Future<void> logout")[0]
+        self.assertIn("final previousUrl = baseUrl;", login)
+        self.assertIn("catch (_)", login)
+        self.assertIn("await _clearSession();", login)
+        self.assertIn("baseUrl = previousUrl;", login)
+        self.assertIn("rethrow;", login)
+
+
 if __name__ == "__main__":
     unittest.main()

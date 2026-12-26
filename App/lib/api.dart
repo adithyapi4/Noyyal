@@ -54,13 +54,29 @@ class Api {
   }
 
   Future<void> login(String url, String username, String password) async {
+    final previousUrl = baseUrl;
     baseUrl = url;
-    final data = await _send('POST', '/api/login',
-        body: {'username': username, 'password': password}, auth: false);
-    await _storeTokens(data as Map<String, dynamic>);
-    await _storage.write(key: 'baseUrl', value: url);
-    await loadMe();
-    signedIn.value = true;
+    try {
+      final data = await _send('POST', '/api/login',
+          body: {'username': username, 'password': password}, auth: false);
+      await _storeTokens(data as Map<String, dynamic>);
+      await _storage.write(key: 'baseUrl', value: url);
+      await loadMe();
+      signedIn.value = true;
+    } catch (_) {
+      // A sign-in that did not finish (for example loadMe failed on a network blip) must leave nothing
+      // behind: no stored tokens (the next start would be signed in) and no new address in memory.
+      try {
+        await _clearSession();
+        if (previousUrl == null) {
+          await _storage.delete(key: 'baseUrl');
+        } else {
+          await _storage.write(key: 'baseUrl', value: previousUrl);
+        }
+      } catch (_) {}
+      baseUrl = previousUrl;
+      rethrow;
+    }
   }
 
   Future<void> logout({String? pushToken}) async {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.41
+**Backend and app** (from the review of 1.0.40). No firmware change (only its version number).
+* **App: a sign-in that fails half way leaves nothing behind.** `login()` stored the tokens and the server address before loading the profile. If that last step failed on a network blip, the login screen showed an error but the next start was signed in, and the new address stayed in memory. Any failure now clears the stored session and restores the previous address.
+* **Backend: a clean MQTT shutdown.** `Bridge.stop()` stopped the network loop before sending DISCONNECT, so the packet never went out. The order is swapped.
+* **Backend: the 413 "request too large" answer now carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`** like every other answer (it is produced outside the middleware that adds them).
+* Looked at and left alone: admins acting on other admins (one admin only); the late-retry window of 1.0.40 stays as it is (binding it to an address would defeat the case it fixes, because a phone retrying after a lost answer is usually on a different network); a timezone moved far behind its old value can make a stored "every N days" first day too late for the next save until the local date catches up (needs a change of up to 26 hours, self-heals within a day); the dependency ranges in `requirements.txt` (the hash-locked install in docs/01 is the protection; check that `/opt/garden-backend/requirements.lock` exists); shared-address block, broker connection cap and the controller-reported address for `flash` (documented); `flash.parse_status` joining payloads (only the CLI's pre-flash check).
+
 ## 1.0.40
 **Backend, app and firmware** (from the review of 1.0.39).
 * **A lost refresh answer no longer forces a new sign-in.** If the server rotated the token but the phone never got the answer, a retry later than 120 s was treated as theft: the whole chain was ended and `token_reuse` logged. A used token is now also forgiven late when it is the last one used up in its chain, the token it produced was never used, and it was never used twice before. Such a retry gets a fresh pair. If anyone has used a newer token, or the same one twice, the old token is caught as before and the chain ends. A copied old token can win only once, and the phone's next refresh then raises the `token_reuse` alarm. (Database: one new column `retried`, added by itself at start.)

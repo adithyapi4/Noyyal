@@ -914,7 +914,8 @@ class BodyLimit:
         body = b'{"detail":"Request too large"}'
         await send({"type": "http.response.start", "status": 413,
                     "headers": [(b"content-type", b"application/json"),
-                                (b"content-length", str(len(body)).encode()), (b"connection", b"close")]})
+                                (b"content-length", str(len(body)).encode()), (b"connection", b"close"),
+                                (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff")]})
         await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope, receive, send):

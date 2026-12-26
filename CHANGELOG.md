@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.2
+Second round of fixes from the independent review, plus signed firmware updates and a daily water limit.
+**Upgrading from 1.0.1:** new backend, service file and broker settings (docs/03, "Updating the backend"); controllers must be re-flashed once over USB (the update method changed, and the sketch needs a `sign_key.h`). The app's Admin settings gain a new field.
+* **Daily water limit (new):** every system has a "maximum water per day", 3 hours by default (admin setting, app and API `max_daily_sec`). The controller enforces it itself, counted from its own uptime, not the clock, over any rolling 24 hours: manual, scheduled and catch-up runs are shortened or refused when nothing is left, and the app shows what is left. Schedules that add up to more than the limit on one weekday are rejected. A power cut starts a fresh 24 hours.
+* **Signed firmware updates (new):** a controller installs a network update only if it carries a signature made with your private key (`sign_key.h` holds the public half; `private.key` stays on your PC). `noyyal-admin flash` now takes the signed `.bin.signed` file.
+* **OTA closed by default (new):** the backend opens a 5-minute update window over the encrypted MQTT link with a one-time password. The shared `OTA_PASSWORD` and `GARDEN_OTA_PASSWORD` are gone.
+* Login limit: attempts are counted before the slow password check (with a lock), so parallel requests cannot get extra tries; only 4 password checks run at once; same for change-password.
+* A crafted MQTT message (for example deeply nested JSON) can no longer stop the backend's MQTT thread: nested JSON is ignored and every handler error is logged; the broker now refuses messages over 4 KB and speaks TLS 1.2 only (optional `bind_interface` line).
+* Access tokens must carry `exp`, `iat` and `sub`. A push token is deleted only when Google says it is unregistered (a bare 404 no longer wipes tokens). The activity log is purged daily; a system can raise at most 30 watering events per hour. The app clears a copied password from the clipboard after a minute.
+* Firmware: the setup network wait is 240 s (was 30 s; set `WIFI_CONNECT_TIMEOUT_SEC` for your router) and its menu is only Wi-Fi, Setup and Exit.
+* Funnel is published on port **8443** (was 10000 in the guides).
+* Docs: new signing guide (docs/05), key list (docs/07), daily limit and hardening notes (docs/03), API (docs/04), test checklist (docs/08).
+* Not changed: rollback protection for signed updates, refresh-token reuse detection, the per-user (not per-address) account lockout, an independent hardware cutoff. Untested on real hardware.
+
 ## 1.0.1
 Security fixes from an independent review. Upgrading from 1.0.0 needs a new service file and the new backend (docs/03, "Updating the backend"); controllers keep working with 1.0.0 firmware, but update them to get the setup-network fix. **The firmware now needs `SETUP_AP_PASSWORD` set before it compiles.**
 * Firmware: the setup Wi-Fi `GardenValve-Setup` is protected by a password you choose (`SETUP_AP_PASSWORD`, required); the saved controller password is no longer put in the setup page (an empty field keeps it); a Start command without a duration is refused (`bad`) instead of running for the full maximum.

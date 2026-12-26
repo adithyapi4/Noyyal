@@ -7,25 +7,31 @@
   - MAX WATER TIME: every valve opening (manual or scheduled) is capped at
     cfg.maxRunSec. It starts at DEFAULT_MAX_RUN_SEC and can be changed remotely
     with the config message (field "maxRunSec"). It is saved to flash.
+  - MAX WATER PER DAY: in any 24 hours the valve is open at most cfg.maxDailySec in total (default 3 h,
+    config field "maxDailySec"). It is counted by the controller's own uptime, not by the clock, so a
+    wrong or spoofed time cannot give extra water. A power cut starts a fresh 24 hours.
 
   MQTT topics (<id> = device ID, which is also the MQTT username):
     garden/<id>/cmd     in   {"cmd":"on","duration":600,"id":"a1b2c3d4","exp":1790000000}
                              | {"cmd":"off","id":"..."} | {"cmd":"status"}
+                             | {"cmd":"ota","id":"...","exp":...,"pw":"<one-time password>","win":300}
+                               opens a network-update window (see below)
                              "on" needs "exp" (unix time): a command that arrives after it is refused.
                              (the sender must NEVER publish this retained)
     garden/<id>/ack     out  answer to every command that has an id:
                              {"id":"a1b2c3d4","cmd":"on","ok":true,"reason":"","valve":"on"}
-                             reason when ok=false: expired | no_time | already_on | bad
+                             reason when ok=false: expired | no_time | already_on | bad | daily_limit | valve_on
     garden/<id>/config  in   retained:
-                             {"ver":3,"maxRunSec":900,"tzMin":330,
+                             {"ver":3,"maxRunSec":900,"maxDailySec":10800,"tzMin":330,
                               "schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600}, ...up to 3]}
                              days = bitmask, bit0=Sunday ... bit6=Saturday (127 = every day)
                              ver must change whenever the config changes
     garden/<id>/state   out  retained JSON status
     garden/<id>/online  out  retained "online" / "offline" (last will)
 
-  Network updates (OTA): set OTA_PASSWORD below. The first upload must be over USB; after
-  that, new versions are pushed from the server with "manage.py flash".
+  Network updates (OTA): closed by default. "noyyal-admin flash" asks the controller (over the encrypted
+  MQTT link) to open a window of a few minutes with a one-time password, then uploads. The new firmware
+  must be SIGNED with your private key: the public half is in sign_key.h. The first upload must be over USB.
 
   Libraries (Arduino IDE Library Manager):
     PubSubClient (Nick O'Leary), ArduinoJson v7 (Benoit Blanchon), WiFiManager (tzapu)
@@ -41,9 +47,12 @@
 #include <ArduinoOTA.h>
 #include <WiFiClientSecure.h>
 #include "server_key.h"
+#include "sign_key.h"
+#include <Updater.h>
+#include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.1"
+#define FW_VERSION "1.0.2"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -52,13 +61,18 @@ const uint32_t DEFAULT_MAX_RUN_SEC = 900;    // MAX WATER TIME used until the se
 const uint32_t MIN_MAX_RUN_SEC     = 10;     // config values below this are rejected
 const uint32_t HARD_CEILING_SEC    = 4UL * 3600UL;  // config values above this are rejected (guards bad data)
 
+const uint32_t DEFAULT_MAX_DAILY_SEC = 3UL * 3600UL;  // MAX WATER PER DAY used until the server sends one (3 h)
+const uint32_t MIN_MAX_DAILY_SEC     = 60;            // config values outside 60 s .. 24 h are rejected
+const uint32_t MAX_MAX_DAILY_SEC     = 86400;
+const uint32_t DAILY_WINDOW_SEC      = 86400;         // "per day" = any rolling 24 hours
+
 const int      DEFAULT_TZ_MIN      = 330;    // India (UTC+5:30); also changeable via config "tzMin"
 const uint8_t  PORTAL_PIN          = D5;     // hold to GND while powering on to force the setup portal
 const uint32_t HEARTBEAT_MS        = 30000;
 
-// Password for pushing new firmware over the LAN. Leave empty to turn network updates off.
-// It must match GARDEN_OTA_PASSWORD on the server. Use a long random value.
-const char OTA_PASSWORD[] = "";
+// How long to keep trying the saved home Wi-Fi at power-on before showing the setup network.
+// Set it longer than your router needs to start (yours: about 150 s).
+const uint16_t WIFI_CONNECT_TIMEOUT_SEC = 240;
 
 // Password of the controller's own setup Wi-Fi ("GardenValve-Setup"). REQUIRED: 8 to 63 characters,
 // the sketch will not compile while it is empty. You type it on your phone when you join the setup Wi-Fi.
@@ -66,6 +80,8 @@ const char OTA_PASSWORD[] = "";
 const char SETUP_AP_PASSWORD[] = "";
 // ==========================================================
 
+static_assert(sizeof(SIGN_PUBKEY) > 1,
+              "sign_key.h is empty. Create the firmware signing key pair (docs/05) and paste public.key into sign_key.h.");
 static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
               "Set SETUP_AP_PASSWORD (8 to 63 characters) in the EDIT THESE block");
 
@@ -80,6 +96,7 @@ struct Schedule {
 struct Config {
   uint32_t ver       = 0;
   uint32_t maxRunSec = DEFAULT_MAX_RUN_SEC;
+  uint32_t maxDailySec = DEFAULT_MAX_DAILY_SEC;
   int      tzMin     = DEFAULT_TZ_MIN;
   bool     catchUp   = false;   // after a restart, finish a schedule whose window is still open
   Schedule s[3];
@@ -124,11 +141,55 @@ bool timeOk() { return time(nullptr) > 1700000000; }
 
 uint32_t effDurSec() { return reqDurSec < cfg.maxRunSec ? reqDurSec : cfg.maxRunSec; }
 
+// ---- daily water limit: at most cfg.maxDailySec of watering in any 24 hours -------------------
+// Counted from the controller's uptime (not the clock), so a spoofed or wrong time cannot add water.
+uint32_t uptimeSec() {                       // seconds since power-on, survives millis() rollover
+  static uint32_t lastMs = 0, rolls = 0;
+  uint32_t ms = millis();
+  if (ms < lastMs) rolls++;
+  lastMs = ms;
+  return (uint32_t)((((uint64_t)rolls << 32) | ms) / 1000ULL);
+}
+
+struct Run { uint32_t endS; uint32_t dur; };  // a finished run: when it ended (uptime s) and how long it lasted
+Run     runs[32];
+uint8_t nRuns = 0;
+
+void recordRun(uint32_t dur) {
+  if (dur == 0) return;
+  uint32_t nowS = uptimeSec();
+  uint8_t k = 0;                             // forget runs that ended more than 24 h ago
+  for (uint8_t i = 0; i < nRuns; i++)
+    if (nowS - runs[i].endS < DAILY_WINDOW_SEC) runs[k++] = runs[i];
+  nRuns = k;
+  if (nRuns == 32) {                         // full: merge the two oldest (counts a little too much, never too little)
+    runs[1].dur += runs[0].dur;
+    for (uint8_t i = 1; i < nRuns; i++) runs[i - 1] = runs[i];
+    nRuns--;
+  }
+  runs[nRuns++] = { nowS, dur };
+}
+
+uint32_t usedSec() {                         // watering seconds in the last 24 h, including the run in progress
+  uint32_t nowS = uptimeSec(), sum = 0;
+  for (uint8_t i = 0; i < nRuns; i++)
+    if (nowS - runs[i].endS < DAILY_WINDOW_SEC) sum += runs[i].dur;
+  if (valveOn) sum += (millis() - openedAt) / 1000;
+  return sum;
+}
+
+uint32_t budgetLeftSec() {
+  uint32_t u = usedSec();
+  return u >= cfg.maxDailySec ? 0 : cfg.maxDailySec - u;
+}
+
 uint32_t remainingSec() {
   if (!valveOn) return 0;
   uint32_t elapsed = (millis() - openedAt) / 1000;
   uint32_t d = effDurSec();
-  return elapsed >= d ? 0 : d - elapsed;
+  uint32_t left = elapsed >= d ? 0 : d - elapsed;
+  uint32_t b = budgetLeftSec();
+  return left < b ? left : b;
 }
 
 void publishState() {
@@ -139,6 +200,7 @@ void publishState() {
   d["remainingSec"] = remainingSec();
   d["last"]         = lastReason;
   d["maxRunSec"]    = cfg.maxRunSec;
+  d["dailyLeftSec"] = budgetLeftSec();
   d["cfgVer"]       = cfg.ver;
   d["timeOk"]       = timeOk();
   if (timeOk()) d["ts"] = (uint32_t)time(nullptr);
@@ -146,14 +208,23 @@ void publishState() {
   d["ip"]           = WiFi.localIP().toString();
   d["uptime"]       = millis() / 1000;
   d["fw"]           = FW_VERSION;
-  char buf[512];
+  char buf[640];
   size_t n = serializeJson(d, buf, sizeof(buf));
   mqtt.publish(tState.c_str(), (const uint8_t*)buf, n, true);
 }
 
-void openValve(uint32_t durSec, const char* source) {
+// Returns false (valve stays closed) when the daily limit has no useful time left.
+bool openValve(uint32_t durSec, const char* source) {
   // 0 (missing) or anything above the max water time is capped to the max water time
   if (durSec == 0 || durSec > cfg.maxRunSec) durSec = cfg.maxRunSec;
+  uint32_t left = budgetLeftSec();           // and never more than what is left of today's limit
+  if (left < MIN_MAX_RUN_SEC) {
+    lastReason = "daily_limit";
+    Serial.printf("Valve NOT opened (%s): daily limit reached\n", source);
+    publishState();
+    return false;
+  }
+  if (durSec > left) durSec = left;
   reqDurSec = durSec;
   openedAt  = millis();
   valveSrc  = source;
@@ -161,10 +232,12 @@ void openValve(uint32_t durSec, const char* source) {
   relayWrite(true);
   Serial.printf("Valve ON for %u s (%s)\n", durSec, source);
   publishState();
+  return true;
 }
 
 void closeValve(const char* why) {
   relayWrite(false);
+  if (valveOn) recordRun((millis() - openedAt + 999) / 1000);
   valveOn    = false;
   lastReason = why;
   Serial.printf("Valve OFF (%s)\n", why);
@@ -205,6 +278,10 @@ void applyConfigJson(JsonVariantConst d) {
   if (mr >= MIN_MAX_RUN_SEC && mr <= HARD_CEILING_SEC) cfg.maxRunSec = mr;
   else Serial.println("maxRunSec out of range, ignored");
 
+  uint32_t md = d["maxDailySec"] | cfg.maxDailySec;
+  if (md >= MIN_MAX_DAILY_SEC && md <= MAX_MAX_DAILY_SEC) cfg.maxDailySec = md;
+  else Serial.println("maxDailySec out of range, ignored");
+
   int tz = d["tzMin"] | cfg.tzMin;
   if (tz >= -720 && tz <= 840) cfg.tzMin = tz;
 
@@ -234,6 +311,7 @@ void saveConfig() {
   JsonDocument d;
   d["ver"]       = cfg.ver;
   d["maxRunSec"] = cfg.maxRunSec;
+  d["maxDailySec"] = cfg.maxDailySec;
   d["tzMin"]     = cfg.tzMin;
   d["catchUp"]   = cfg.catchUp;
   JsonArray a = d["schedules"].to<JsonArray>();
@@ -262,6 +340,8 @@ void loadConfig() {
 // ------------------------------------------------------------
 // MQTT
 // ------------------------------------------------------------
+bool startOtaWindow(const char* password, uint32_t seconds);   // defined with the network-update code below
+
 // Tell the server what happened to a command (only when it carried an id).
 void publishAck(const char* id, const char* cmd, bool ok, const char* reason) {
   if (!id || !*id || !mqtt.connected()) return;
@@ -304,8 +384,24 @@ void handleCmd(JsonDocument &d) {
       publishAck(id, c, false, "bad");
       return;
     }
-    openValve(dur, "manual");
+    if (!openValve(dur, "manual")) {
+      publishAck(id, c, false, "daily_limit");
+      return;
+    }
     publishAck(id, c, true, "");
+  } else if (!strcmp(c, "ota")) {
+    // Opens a short network-update window. Only the backend can send this (broker ACL), over TLS.
+    uint32_t exp = d["exp"] | 0u;
+    const char* pw = d["pw"] | "";
+    uint32_t win = d["win"] | 300u;
+    if (exp == 0 || strlen(pw) < 16 || strlen(pw) > 40) { publishAck(id, c, false, "bad"); return; }
+    if (!timeOk()) { publishAck(id, c, false, "no_time"); return; }
+    if ((uint32_t)time(nullptr) > exp) { publishAck(id, c, false, "expired"); return; }
+    if (valveOn) { publishAck(id, c, false, "valve_on"); return; }
+    if (win < 60) win = 60;
+    if (win > 600) win = 600;
+    bool opened = startOtaWindow(pw, win);
+    publishAck(id, c, opened, opened ? "" : "bad");
   } else if (!strcmp(c, "off")) {
     bool was = valveOn;
     if (valveOn) closeValve("manual_off");
@@ -383,7 +479,7 @@ void catchUpOnce(time_t local) {
   }
   if (best >= 10 && !valveOn) {
     Serial.printf("Catch-up: missed schedule still open, watering %d s\n", (int)best);
-    openValve((uint32_t)best, "catchup");
+    if (!openValve((uint32_t)best, "catchup")) Serial.println("Catch-up skipped (daily limit)");
   }
 }
 
@@ -407,7 +503,7 @@ void checkSchedules() {
     if (!s.en || s.dur == 0) continue;
     if (!(s.days & (1 << t.tm_wday))) continue;
     if (s.h == t.tm_hour && s.m == t.tm_min) {
-      if (!valveOn) openValve(s.dur, "schedule");
+      if (!valveOn) { if (!openValve(s.dur, "schedule")) Serial.println("Schedule skipped (daily limit)"); }
       else Serial.println("Schedule skipped: valve already open");
       break;
     }
@@ -429,7 +525,10 @@ void startWifi(bool forcePortal) {
   wm.addParameter(&pPw);
   wm.setSaveConfigCallback([]() { shouldSaveSettings = true; });
   wm.setConfigPortalTimeout(180);
-  wm.setConnectTimeout(30);
+  wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_SEC);   // keep trying the saved Wi-Fi while a slow router starts
+  // Only the pages that are needed: no erase, no firmware upload, no info page.
+  std::vector<const char*> menu = {"wifi", "param", "exit"};
+  wm.setMenu(menu);
 
   bool ok = forcePortal ? wm.startConfigPortal("GardenValve-Setup", SETUP_AP_PASSWORD)
                         : wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
@@ -445,17 +544,51 @@ void startWifi(bool forcePortal) {
 }
 
 // ------------------------------------------------------------
-// Network updates (OTA). Off unless OTA_PASSWORD is set above.
+// Network updates (OTA).
+// Closed by default: ArduinoOTA always runs, but its password is a random value nobody knows. The server
+// opens a window by sending the "ota" command (encrypted MQTT) with a one-time password. Every update
+// must also carry a signature made with the private key that belongs to sign_key.h.
 // ------------------------------------------------------------
-bool otaOn = false;
+bool     otaWindow    = false;
+bool     otaKeyBroken = false;    // sign_key.h could not be read: refuse all network updates
+uint32_t otaCloseAt   = 0;        // millis() when the window ends
+char     otaPw[41];
+
+void randomOtaPassword() {        // 32 hex characters from the hardware random generator
+  for (int i = 0; i < 4; i++) snprintf(otaPw + i * 8, 9, "%08x", (unsigned)RANDOM_REG32);
+  ArduinoOTA.setPassword(otaPw);
+}
+
+bool startOtaWindow(const char* password, uint32_t seconds) {
+  if (otaKeyBroken || !password) return false;
+  strlcpy(otaPw, password, sizeof(otaPw));
+  ArduinoOTA.setPassword(otaPw);
+  otaWindow  = true;
+  otaCloseAt = millis() + seconds * 1000UL;
+  Serial.printf("Network update window open for %u s\n", (unsigned)seconds);
+  return true;
+}
+
+void closeOtaWindow() {
+  otaWindow = false;
+  randomOtaPassword();
+  Serial.println("Network update window closed");
+}
 
 void setupOta() {
-  if (OTA_PASSWORD[0] == '\0') {
-    Serial.println("Network updates are off (OTA_PASSWORD is empty)");
+  // Only firmware signed with our private key is accepted (this applies to every kind of update).
+  static BearSSL::PublicKey signPubKey(SIGN_PUBKEY);
+  static BearSSL::HashSHA256 signHash;
+  static BearSSL::SigningVerifier signVerifier(&signPubKey);
+  if (!signPubKey.isRSA()) {
+    otaKeyBroken = true;
+    Serial.println("sign_key.h: the key could not be read; network updates are off");
     return;
   }
+  Update.installSignature(&signHash, &signVerifier);
+
   ArduinoOTA.setHostname(settings.devId);
-  ArduinoOTA.setPassword(OTA_PASSWORD);
+  randomOtaPassword();
   ArduinoOTA.onStart([]() {
     // An update blocks the main loop, so the valve must be shut before it begins.
     if (valveOn) closeValve("ota");
@@ -467,8 +600,7 @@ void setupOta() {
     Serial.printf("Firmware update error %u\n", (unsigned)e);
   });
   ArduinoOTA.begin(false);   // false = no mDNS; the server uses the IP this controller reports
-  otaOn = true;
-  Serial.println("Network updates are on");
+  Serial.println("Network updates: signed firmware only, closed until the server opens a window");
 }
 
 // ------------------------------------------------------------
@@ -520,10 +652,14 @@ void setup() {
 
 void loop() {
   // 1. Safety first: close the valve when its time is up (independent of network and clock)
-  if (valveOn && remainingSec() == 0) closeValve("timeout");
+  if (valveOn && budgetLeftSec() == 0) closeValve("daily_limit");
+  else if (valveOn && remainingSec() == 0) closeValve("timeout");
 
-  // 1b. Lets the server push a new firmware (see setupOta)
-  if (otaOn) ArduinoOTA.handle();
+  // 1b. Network updates: the window closes by itself (see the OTA section)
+  if (!otaKeyBroken) {
+    ArduinoOTA.handle();
+    if (otaWindow && (int32_t)(millis() - otaCloseAt) >= 0) closeOtaWindow();
+  }
 
   // 2. Network
   if (WiFi.status() == WL_CONNECTED) {

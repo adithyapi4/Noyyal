@@ -56,7 +56,8 @@ class Validation(unittest.TestCase):
 
     def test_payload_shape_matches_firmware(self):
         p = logic.device_config_payload(3, 900, 330, [sched()])
-        self.assertEqual(set(p), {"ver", "maxRunSec", "tzMin", "catchUp", "schedules"})
+        self.assertEqual(set(p), {"ver", "maxRunSec", "maxDailySec", "tzMin", "catchUp", "schedules"})
+        self.assertEqual(p["maxDailySec"], 10800)
         self.assertEqual(set(p["schedules"][0]), {"en", "days", "h", "m", "dur"})
 
 
@@ -100,24 +101,101 @@ class Topics(unittest.TestCase):
             self.assertRegex(logic.new_device_password(), r"^[a-z0-9]{12,40}$")
 
 
+def attempt_fails(t, key, now=None):
+    """One wrong password the way the backend does it: begin() before the check, fail() after."""
+    wait = t.begin(key, now)
+    if not wait:
+        t.fail(key, now)
+    return wait
+
+
 class Throttle(unittest.TestCase):
     def test_locks_after_five_failures_then_recovers(self):
         t = logic.LoginThrottle(max_fails=5, window_sec=900, lock_sec=900)
         for i in range(4):
-            t.fail("alice", now=1000 + i)
+            self.assertEqual(attempt_fails(t, "alice", 1000 + i), 0)
             self.assertEqual(t.blocked("alice", now=1005), 0)
-        t.fail("alice", now=1004)
-        self.assertGreater(t.blocked("alice", now=1010), 0)
+        self.assertEqual(attempt_fails(t, "alice", 1004), 0)       # the 5th wrong password is still checked
+        self.assertGreater(t.blocked("alice", now=1010), 0)       # and then the name is locked
+        self.assertGreater(t.begin("alice", now=1011), 0)
         self.assertEqual(t.blocked("alice", now=1004 + 901), 0)
         self.assertEqual(t.blocked("bob", now=1010), 0)
 
     def test_success_clears(self):
         t = logic.LoginThrottle()
         for _ in range(4):
-            t.fail("alice")
+            attempt_fails(t, "alice", 1000)
+        self.assertEqual(t.begin("alice", 1001), 0)
         t.success("alice")
-        t.fail("alice")
-        self.assertEqual(t.blocked("alice"), 0)
+        self.assertEqual(attempt_fails(t, "alice", 1002), 0)
+        self.assertEqual(t.blocked("alice", 1003), 0)
+
+    def test_parallel_attempts_cannot_all_be_checked(self):
+        # 60 requests arrive before any of them finishes: only max_fails may get a password check
+        import threading
+        t = logic.LoginThrottle(max_fails=5)
+        allowed = []
+        gate = threading.Barrier(60)
+
+        def worker():
+            gate.wait()
+            if t.begin("admin", now=1000) == 0:
+                allowed.append(1)
+
+        threads = [threading.Thread(target=worker) for _ in range(60)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(allowed), 5)
+
+
+class FailCounterReserveTests(unittest.TestCase):
+    def test_reserve_allows_max_then_refuses(self):
+        c = logic.FailCounter(max_fails=5)
+        self.assertEqual([c.reserve("ip", now=1000 + i) for i in range(7)], [True] * 5 + [False] * 2)
+        self.assertTrue(c.is_full("ip", now=1010))
+
+    def test_refund_gives_the_attempt_back(self):
+        c = logic.FailCounter(max_fails=5)
+        for i in range(4):
+            c.reserve("ip", now=1000 + i)
+        self.assertTrue(c.reserve("ip", now=1005))      # 5th, and it succeeds
+        c.refund("ip", now=1006)
+        self.assertFalse(c.is_full("ip", now=1007))
+        self.assertTrue(c.reserve("ip", now=1008))
+
+    def test_parallel_reservations(self):
+        import threading
+        c = logic.FailCounter(max_fails=5)
+        ok, gate = [], threading.Barrier(60)
+
+        def worker():
+            gate.wait()
+            if c.reserve("ip", now=1000):
+                ok.append(1)
+
+        threads = [threading.Thread(target=worker) for _ in range(60)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(ok), 5)
+
+    def test_old_attempts_expire(self):
+        c = logic.FailCounter(max_fails=2, window_sec=100)
+        c.reserve("ip", now=1000)
+        c.reserve("ip", now=1001)
+        self.assertFalse(c.reserve("ip", now=1050))
+        self.assertTrue(c.reserve("ip", now=1200))
+
+
+class RateLimiterTests(unittest.TestCase):
+    def test_limits_per_key_and_recovers(self):
+        r = logic.RateLimiter(max_events=3, window_sec=100)
+        self.assertEqual([r.allow("g1", now=1000 + i) for i in range(5)], [True] * 3 + [False] * 2)
+        self.assertTrue(r.allow("g2", now=1005))
+        self.assertTrue(r.allow("g1", now=1200))
 
 
 class FailCounterTests(unittest.TestCase):
@@ -168,13 +246,13 @@ class ThrottleBoundTests(unittest.TestCase):
     def test_unknown_names_do_not_grow_memory_forever(self):
         t = logic.LoginThrottle(max_keys=100)
         for i in range(1000):
-            t.fail(f"name{i}", now=1000 + i)
+            attempt_fails(t, f"name{i}", 1000 + i)
         self.assertLessEqual(len(t._d), 100)
 
     def test_unknown_and_real_names_lock_alike(self):
         t = logic.LoginThrottle()
         for _ in range(5):
-            t.fail("nobody-here", now=1000)
+            attempt_fails(t, "nobody-here", 1000)
         self.assertGreater(t.blocked("nobody-here", now=1001), 0)
 
 
@@ -247,6 +325,58 @@ class AuditLineNewTests(unittest.TestCase):
         self.assertEqual(line["kind"], "security")
         self.assertIn("alice", line["text"])
         self.assertIn("203.0.113.7", line["text"])
+
+class DailyLimitTests(unittest.TestCase):
+    def test_default_is_three_hours(self):
+        self.assertEqual(logic.DEFAULT_MAX_DAILY_SEC, 3 * 3600)
+        self.assertEqual(logic.validate_config(900, 330, [])["max_daily_sec"], 10800)
+
+    def test_bounds(self):
+        logic.validate_config(900, 330, [], 60)
+        logic.validate_config(900, 330, [], 86400)
+        for bad in (59, 86401, "3600", True, None):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                logic.validate_config(900, 330, [], bad)
+
+    def test_schedules_must_fit_in_the_day(self):
+        three = [sched(h=6, dur=900), sched(h=12, dur=900), sched(h=18, dur=900)]   # 2700 s a day
+        logic.validate_config(900, 330, three, 2700)
+        with self.assertRaises(ValueError) as cm:
+            logic.validate_config(900, 330, three, 2699)
+        self.assertIn("2700", str(cm.exception))
+
+    def test_only_enabled_schedules_on_the_same_day_add_up(self):
+        a = sched(days=0b0000001, dur=900)       # Sunday only
+        b = sched(days=0b0000010, dur=900)       # Monday only
+        c = sched(days=0b0000010, dur=900, en=False)
+        logic.validate_config(900, 330, [a, b, c], 900)   # no day has more than 900 s
+
+    def test_status_reports_what_is_left_today(self):
+        st = logic.sanitize_state({"valve": "off", "dailyLeftSec": 7200})
+        self.assertEqual(logic.build_status(st, "online", 1000.0, 1, 1000.0)["daily_left_sec"], 7200)
+        self.assertIsNone(logic.sanitize_state({"valve": "off", "dailyLeftSec": -1}))
+        self.assertIsNone(logic.sanitize_state({"valve": "off", "dailyLeftSec": 86401}))
+
+    def test_daily_limit_refusal_has_a_text(self):
+        self.assertIn("daily", logic.REJECT_TEXT["daily_limit"])
+        self.assertIn("daily", logic.notification_text(
+            {"event": "stopped", "reason": "daily_limit", "dev": "g1"}, "Lawn")[1])
+
+
+class RobustParsingTests(unittest.TestCase):
+    def test_deeply_nested_json_is_just_ignored(self):
+        evil = "[" * 2046 + "]" * 2046
+        self.assertIsNone(logic.sanitize_ack(logic.parse_json(evil)))
+        self.assertIsNone(logic.sanitize_state(logic.parse_json(evil)))
+
+    def test_garbage_and_valid(self):
+        self.assertIsNone(logic.parse_json("not json"))
+        self.assertEqual(logic.parse_json('{"a":1}'), {"a": 1})
+
+    def test_ack_for_the_update_command_is_accepted(self):
+        ack = logic.sanitize_ack({"id": "a1b2c3d4", "cmd": "ota", "ok": True, "reason": ""})
+        self.assertEqual(ack["cmd"], "ota")
+        self.assertIsNone(logic.sanitize_ack({"id": "a1b2c3d4", "cmd": "reboot", "ok": True, "reason": ""}))
 
 
 if __name__ == "__main__":

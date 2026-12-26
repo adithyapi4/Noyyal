@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS devices (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
     max_run_sec INTEGER NOT NULL,
+    max_daily_sec INTEGER NOT NULL DEFAULT 10800,
     tz_min      INTEGER NOT NULL,
     cfg_ver     INTEGER NOT NULL DEFAULT 1,
     schedules   TEXT NOT NULL DEFAULT '[]',
@@ -87,6 +88,8 @@ def migrate(con):
     dcols = [r["name"] for r in con.execute("PRAGMA table_info(devices)")]
     if "catch_up" not in dcols:
         con.execute("ALTER TABLE devices ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0")
+    if "max_daily_sec" not in dcols:
+        con.execute("ALTER TABLE devices ADD COLUMN max_daily_sec INTEGER NOT NULL DEFAULT 10800")
 
 
 def init():

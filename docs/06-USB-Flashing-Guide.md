@@ -20,17 +20,32 @@ On the server run `sudo garden-make-cert` (docs/01 step 3a). Save its output as
 `Firmware/garden_valve/server_key.h`, replacing the empty file. **The sketch will not compile with the empty file** (deliberately: it never talks unencrypted).
 All controllers use the same `server_key.h`.
 
+## 2b. Get the firmware signing key into the sketch
+
+Network updates only accept firmware signed with your private key (docs/05). Make the key pair once, on your PC, in a folder that is **not** the sketch folder:
+
+```bash
+openssl genrsa -out private.key 2048
+openssl rsa -in private.key -outform PEM -pubout -out public.key
+```
+
+Open `public.key`, copy everything including the `-----BEGIN PUBLIC KEY-----` and `-----END PUBLIC KEY-----` lines, and paste it between the markers in
+`Firmware/garden_valve/sign_key.h` (`R"KEY(` and `)KEY"`). **The sketch will not compile with the empty file.** All controllers use the same `sign_key.h`.
+Keep `private.key` safe and backed up (docs/07): without it you can only update controllers over USB.
+
 ## 3. Edit the sketch
 
 Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valve`). Near the top, in the "EDIT THESE" block:
 
 * `RELAY_PIN` and `RELAY_ON_LEVEL`: the pin driving your relay and whether it switches on with HIGH or LOW. **Test with the valve disconnected first.**
 * `DEFAULT_MAX_RUN_SEC`: maximum water time used until the server sends one (default 900 s). The admin changes the real one in the app.
-* `OTA_PASSWORD`: set it now if you want network updates later (docs/05); the same value goes into `GARDEN_OTA_PASSWORD` on the server.
+* `WIFI_CONNECT_TIMEOUT_SEC`: how long (default 240 s) a controller keeps trying your home Wi-Fi at power-on before it shows its setup network.
+  It must be longer than your router needs to start. (For a router that takes 150 s, 240 s leaves room for the connection and DHCP.)
 * `SETUP_AP_PASSWORD`: **required**, 8 to 63 characters. It is the Wi-Fi password of the controller's own setup network (step 6).
   The sketch will not compile while it is empty. Use a long random value (for example `openssl rand -hex 8`) and keep it with your notes: you need it whenever you
   open the setup page. All controllers can share it.
-* `FW_VERSION`: shown in the app. Currently `"1.0.1"`.
+* `DEFAULT_MAX_DAILY_SEC`: the daily water limit the controller uses until the server sends one (default 3 hours). The admin changes the real one in the app.
+* `FW_VERSION`: shown in the app. Currently `"1.0.2"`.
 
 ## 4. Board settings (Tools menu)
 
@@ -45,9 +60,9 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.1`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.2` and `Network updates: signed firmware only, closed until the server opens a window`.
 
-The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3.
+The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 
 ## 6. Set the controller up (setup page)
 
@@ -62,8 +77,8 @@ The first compile takes a few minutes. If it says `server_key.h is empty`, redo 
 5. In the app the system turns **Online** within seconds, and the info line shows the firmware version.
 
 To change these settings later (new Wi-Fi, new password after rotating): hold **pin D5 to GND** while powering on (or erase the flash, step 8)
-to open the setup page again. It also opens by itself when the stored ID or server is missing, or when the home Wi-Fi cannot be reached for 30 seconds
-(for example after a power cut while the router is still starting). It then stays open for 3 minutes and the controller restarts and tries again.
+to open the setup page again. It also opens by itself when the stored ID or server is missing, or when the home Wi-Fi cannot be reached for 4 minutes (`WIFI_CONNECT_TIMEOUT_SEC`; a slow router after a power cut is covered by that).
+It then stays open for 3 minutes and the controller restarts and tries again. While it waits for Wi-Fi the valve is closed and nothing can be scheduled (there is no clock without internet).
 The setup network is always protected by `SETUP_AP_PASSWORD`, so neighbours cannot join it.
 
 ## 7. Check before connecting water
@@ -77,6 +92,8 @@ The setup network is always protected by `SETUP_AP_PASSWORD`, so neighbours cann
 | Serial output / symptom | Meaning and fix |
 |---|---|
 | `server_key.h is empty` while compiling | Step 2 |
+| `sign_key.h is empty` while compiling | Step 2b |
+| `sign_key.h: the key could not be read` (Serial Monitor) | The key was pasted wrongly. Network updates stay off until you flash again over USB with a correct file |
 | `Set SETUP_AP_PASSWORD` while compiling | Step 3: the setup network needs a password of 8 to 63 characters |
 | Your phone cannot join `GardenValve-Setup` | The password is `SETUP_AP_PASSWORD` from the sketch you flashed. If you forgot it, flash again over USB with a new one |
 | `server_key.h: the key could not be read` | The file was pasted wrongly; run `sudo garden-make-cert` again and copy everything between the dashed lines |

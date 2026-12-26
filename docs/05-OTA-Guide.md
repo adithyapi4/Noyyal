@@ -3,25 +3,41 @@
 OTA ("over the air") sends a new firmware to a controller over your LAN. **Flashing is done from the server, never from the app.**
 The valve is closed while the controller updates.
 
-**One-time requirements**
-1. The controller already runs Noyyal firmware that has `OTA_PASSWORD` set and was flashed over **USB** once (docs/06).
-2. The server has `espota.py` and the OTA password (below).
+Two protections work together (Noyyal 1.0.2):
 
-If either is missing, use the USB guide instead.
+* **Signed firmware.** A controller installs a network update only if it carries a signature made with your **private signing key**.
+  The matching public key is inside the controller (`sign_key.h`). The private key stays on your PC, never on the server, so even
+  someone who takes over the server or learns the network password cannot make a controller run their own firmware.
+* **A window that opens only when you ask.** Network updates are closed by default. `noyyal-admin flash` asks the controller, over the
+  encrypted MQTT link, to accept an update for 5 minutes with a **one-time password** that exists only for that update. There is no
+  shared OTA password any more, in the firmware or on the server.
+
+**One-time requirements**
+1. The controller already runs Noyyal 1.0.2 firmware (with your `sign_key.h`) flashed over **USB** once (docs/06).
+2. The server has `espota.py` (A2 below).
+3. You made a signing key pair and keep `private.key` safe (A1).
+
+If something is missing, use the USB guide instead.
 
 ## A. One-time setup
 
-### A1. Choose an OTA password and put it in two places
+### A1. Make the signing key pair (on your PC)
 
-Make a long random value, for example `openssl rand -hex 16`. It must be the same in both places:
+You need OpenSSL. On Windows the easiest source is Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`); on Linux and macOS it is already there.
+Do this in a folder that is **not** the sketch folder:
 
-* **Firmware**, in `garden_valve.ino`: `const char OTA_PASSWORD[] = "<the value>";` (empty means OTA is off)
-* **Server**, in `/etc/garden/backend.env`: `GARDEN_OTA_PASSWORD=<the value>`.
-  Only `noyyal-admin flash` uses it and it reads the file each time, so no restart is needed.
+```bash
+openssl genrsa -out private.key 2048
+openssl rsa -in private.key -outform PEM -pubout -out public.key
+```
 
-Every controller shares this one password, so treat it as sensitive (docs/07). The OTA service only listens on your LAN.
+* `public.key` is pasted into `Firmware/garden_valve/sign_key.h` (docs/06, step 2). It is not secret.
+* `private.key` **is secret and must never be lost**: it is the only thing that can sign updates. Back it up in two places, encrypted
+  (docs/07). If it is lost you can still flash over USB, with a new key pair and a new `sign_key.h`. If it leaks, anyone who also reaches
+  your LAN and the update window could install firmware, so make a new pair and re-flash every controller over USB.
+* Do not put `private.key` in the sketch folder: the Arduino IDE would then sign automatically on Linux and macOS, and the file would end up wherever you copy the folder.
 
-### A2. Get `espota.py`
+### A2. Get `espota.py` (on the server)
 
 It is part of the Arduino ESP8266 package you installed with the Arduino IDE. On Windows find it at
 
@@ -39,29 +55,39 @@ sudo mkdir -p /opt/garden-backend/tools && sudo install -m 644 ~/espota.py /opt/
 ```
 
 (Another place? Set `GARDEN_ESPOTA=/path/espota.py` in `backend.env` or pass `--espota`.)
+In the same folder as `espota.py` there is `signing.py`; you need that one on your PC in step B.
 
-## B. Build the firmware file
+## B. Build and sign the firmware (on your PC)
 
 1. Arduino IDE, with the board settings from docs/06 (**Flash Size must be "4MB (FS:1MB OTA:~1019KB)"**).
-2. Raise `FW_VERSION` in `garden_valve.ino` (for example `"1.0.1"`) so you can see the update worked.
+2. Raise `FW_VERSION` in `garden_valve.ino` (for example `"1.0.3"`) so you can see the update worked.
 3. Menu **Sketch, Export Compiled Binary**.
 4. In the sketch folder open the `build` folder and find **`garden_valve.ino.bin`**. Use that one.
    Do **not** use `garden_valve.ino.with_bootloader.bin`: it is only for USB and the server refuses it.
-5. Copy it to the server: `scp garden_valve.ino.bin you@server:~/`
+5. Sign it with `signing.py` from the ESP8266 package (the folder from step A2), using Python 3. `openssl` must be found on the PATH
+   (on Windows, add Git's `usr\bin` folder or run the command from Git Bash):
+
+   ```bash
+   python3 <path>/tools/signing.py --mode sign --privatekey /path/to/private.key \
+           --bin garden_valve.ino.bin --out garden_valve.ino.bin.signed
+   ```
+   (On Windows use `python` instead of `python3` if that is the command that works.) The new file is a little bigger than the `.bin`: it has the signature appended.
+6. Copy the **signed** file to the server: `scp garden_valve.ino.bin.signed you@server:~/`
    (`noyyal-admin` runs as the `garden` user. If it says it cannot read the file, because your home folder is private, copy the file
    to `/tmp` and use that path instead, then delete it.)
 
-## C. Flash
+## C. Flash (on the server)
 
 ```bash
-noyyal-admin list                                                   # find the system id, e.g. g1a2b3c4d
-noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin --dry-run       # checks everything, uploads nothing
-noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin                 # asks to confirm, then uploads (about a minute)
+noyyal-admin list                                                          # find the system id, e.g. g1a2b3c4d
+noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin.signed --dry-run       # checks everything, uploads nothing
+noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin.signed                 # asks to confirm, then updates (about a minute)
 ```
 
-What it does: checks the file (plain `.bin`, plausible size, first byte `0xE9`), looks up the controller's LAN address from
-its last status report, checks it is a private LAN address, uploads with the OTA password, then waits for the controller to come back
-and prints the new firmware version. The attempt and its result are written to the activity log.
+What it does: checks the file (a signed `.bin`, plausible size, first byte `0xE9`, a signature block at the end), looks up the controller's LAN address from
+its last status report, checks it is a private LAN address, asks the controller to open its update window with a one-time password,
+uploads, then waits for the controller to come back and prints the new firmware version. The attempt and its result are written to the activity log.
+The controller itself checks the signature at the end of the upload. If it does not match, the update is thrown away and the old firmware keeps running.
 
 Options: `--ip 192.168.1.50` if you know the address (or the controller has not reported one), `--yes` to skip the question,
 `--espota PATH`.
@@ -72,25 +98,32 @@ Do one controller at a time and check it in the app before doing the next.
 
 | Message or symptom | Fix |
 |---|---|
-| `GARDEN_OTA_PASSWORD is not set` | Add it to `/etc/garden/backend.env` |
+| "Expected a signed firmware file" / "does not end with a signature" | Sign the `.bin` first (step B5) and give the `.bin.signed` file |
+| `GARDEN_MQTT_PASS is not set` | It belongs in `/etc/garden/backend.env` (docs/01); the flash command needs it to open the update window |
 | `espota.py not found` | Step A2 |
-| "The controller is not online" | Power it, or give `--ip` |
+| "The controller is not online" | Power it, or give `--ip` (but the update window still needs it to be connected to the broker) |
+| "The controller did not answer" | Offline, or its firmware is older than 1.0.2 (flash 1.0.2 over USB once) |
+| "The controller's clock is not set yet" | Wait a minute after power-on, then try again |
+| "The valve is open" | Stop the watering first |
+| "refused to open an update window" | `sign_key.h` in the running firmware could not be read; flash over USB |
 | "has not reported its IP address" | It runs very old firmware; flash over USB once (docs/06) |
 | "not a private LAN address" | The controller must be on your home network |
 | "too big for network updates" | In the Arduino IDE set **Flash Size 4MB (FS:1MB OTA:~1019KB)**, export again |
-| "with_bootloader image" | Use `garden_valve.ino.bin` |
-| Upload runs and fails / authentication error | `OTA_PASSWORD` in the running firmware differs from `GARDEN_OTA_PASSWORD`. Flash over USB with the right value |
+| "with_bootloader image" | Use `garden_valve.ino.bin` (then sign it) |
+| Upload runs, then fails; the old version keeps running | The firmware was signed with a different key than the `sign_key.h` inside the controller. Check that you used the matching `private.key`; compare `openssl rsa -in private.key -pubout` with `sign_key.h` |
 | "No response from device" | A firewall between server and controller; the controller also connects **back to the server** on a random port during upload. Allow LAN traffic both ways |
 | Upload finished but the version did not change | Wait a minute; check the app's info line or `noyyal-admin audit`; make sure you raised `FW_VERSION` |
 | The controller does not come back | Power-cycle it. If it still does not boot, flash over USB (docs/06). Your settings (ID, password, schedules) are kept in flash and survive updates |
 
-## E. Good habits
+## E. Good habits and limits
 
 * Test a new build on a spare controller or with the valve disconnected first.
-* Keep the `.bin` of every version you flash (name it `garden_valve-1.0.1.bin`) so you can roll back.
-* A broker key change (`garden-make-cert --renew`) requires re-flashing **every** controller with the new `server_key.h`. Until then they cannot connect to the
-  broker, so the server cannot look up their address: give it with `--ip` (the address is in your router's device list), or flash over USB. Do not renew the key unless you must.
-* OTA is not signed firmware, and the update travels unencrypted on your LAN. Anyone on your LAN who knows the OTA password could flash a controller,
-  and one password is shared by all controllers, so one extracted from a controller's flash opens all of them. Keep the password secret and the
-  controllers on a trusted network (not a guest or shared Wi-Fi). While `espota.py` runs, the password is visible in the server's process list
-  (docs/03, "Server hardening"). Signed updates and per-controller passwords are not part of 1.0.1.
+* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.3.bin.signed`) so you can roll back.
+  There is **no rollback protection**: anyone who has an old signed file and gets the update window opened could install it. The window only opens when the backend asks, so this needs the server too.
+* A broker key change (`garden-make-cert --renew`) requires re-flashing **every** controller with the new `server_key.h` over USB. Until then they cannot connect to the
+  broker, so the update window cannot be opened. Do not renew the key unless you must.
+* A signing key change (new `private.key`) also means re-flashing every controller over USB with the new `sign_key.h`.
+* While `espota.py` runs, the one-time password is visible in the server's process list (docs/03, "Server hardening"). It stops working
+  after that update (or after 5 minutes), so seeing it is harmless afterwards.
+* Signing protects the *firmware*. The update itself still travels unencrypted on your LAN, and anyone with a USB cable and physical access can
+  flash a controller. Keep the controllers on a trusted network (not a guest or shared Wi-Fi).

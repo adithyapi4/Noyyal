@@ -52,10 +52,12 @@ class DeviceConfig {
     required this.tzMin,
     required this.schedules,
     this.catchUp = false,
+    this.maxDailySec = 10800,
   });
 
   final int version;
   final int maxRunSec; // the "maximum water time"
+  final int maxDailySec; // the most water in any 24 hours (3 h unless the admin changed it)
   final int tzMin;
   final List<Schedule> schedules;
   final bool catchUp; // after a restart, finish a schedule that is still within its window
@@ -63,6 +65,7 @@ class DeviceConfig {
   factory DeviceConfig.fromJson(Map<String, dynamic> j) => DeviceConfig(
         version: j['version'] as int,
         maxRunSec: j['max_run_sec'] as int,
+        maxDailySec: (j['max_daily_sec'] as num?)?.toInt() ?? 10800,
         tzMin: j['tz_min'] as int,
         catchUp: (j['catch_up'] as bool?) ?? false,
         schedules: (j['schedules'] as List)
@@ -82,6 +85,7 @@ class DeviceStatus {
     this.rssi,
     this.fw,
     this.timeOk,
+    this.dailyLeftSec,
   });
 
   final bool? online; // null = nothing heard from the system yet
@@ -93,6 +97,7 @@ class DeviceStatus {
   final int? rssi;
   final String? fw;
   final bool? timeOk;
+  final int? dailyLeftSec; // water still allowed in the next 24 hours (null = not reported)
 
   bool get isOn => valve == 'on';
 
@@ -106,6 +111,7 @@ class DeviceStatus {
         rssi: (j['rssi'] as num?)?.toInt(),
         fw: j['fw'] as String?,
         timeOk: j['time_ok'] as bool?,
+        dailyLeftSec: (j['daily_left_sec'] as num?)?.toInt(),
       );
 }
 

@@ -101,7 +101,6 @@ Optional lines you can add now or later with `sudo nano /etc/garden/backend.env`
 
 | Line | Meaning |
 |---|---|
-| `GARDEN_OTA_PASSWORD=...` | Needed for network firmware updates (docs/05) |
 | `GARDEN_FCM_CREDENTIALS=/etc/garden/fcm-service-account.json` | Turns on watering notifications (docs/02 and docs/07) |
 | `GARDEN_IP_BLOCK_HOURS=24` | How long a blocked address stays blocked (default 24). `0` keeps it blocked until you unblock it |
 | `GARDEN_IP_FAIL_MAX=5` | Wrong passwords from one address before it is blocked (an IPv6 address counts as its whole /64) |
@@ -115,7 +114,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.1"}
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.2"}
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
 ```
@@ -124,12 +123,13 @@ noyyal-admin create-user <your-name> --admin            # asks for a password (a
 
 ## 6. Publish to the internet (Tailscale Funnel)
 
-Funnel only accepts ports 443, 8443 and 10000. If something else (for example FreePBX) uses 443 and 8443, use 10000.
+Funnel only accepts ports 443, 8443 and 10000. Noyyal uses **8443**. If something else on this server already uses 8443 (the command will say so),
+use 10000 instead, everywhere this guide says 8443 (and in the app's server address).
 
 ```bash
 tailscale serve status ; tailscale funnel status          # see what is already published
-sudo tailscale funnel --bg --https=10000 http://127.0.0.1:8765
-tailscale funnel status                                   # shows https://<server>.<tailnet>.ts.net:10000 (Funnel on)
+sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8765
+tailscale funnel status                                   # shows https://<server>.<tailnet>.ts.net:8443 (Funnel on)
 ```
 
 If it complains, open the Tailscale admin console, enable **HTTPS Certificates** (DNS page), and allow the
@@ -137,15 +137,17 @@ If it complains, open the Tailscale admin console, enable **HTTPS Certificates**
 
 Test **from a phone on mobile data** (Wi-Fi off):
 
-* `https://<server>.<tailnet>.ts.net:10000/api/health` shows `"ok":true`.
-* `https://<server>.<tailnet>.ts.net:10000/api/ip` shows your phone's address and `"ip_rules_active":true`.
+* `https://<server>.<tailnet>.ts.net:8443/api/health` shows `"ok":true`.
+* `https://<server>.<tailnet>.ts.net:8443/api/ip` shows your phone's address and `"ip_rules_active":true`.
   If it shows `"ip":null`, blocking by address cannot work (the per-account lockout still does). See docs/03, "IP blocking".
+* A forged forwarding header must not hide you: `curl -s -H 'X-Forwarded-For: 1.2.3.4' https://<server>.<tailnet>.ts.net:8443/api/ip` must still show your real
+  address, not `1.2.3.4`. (If it shows the forged one, someone could dodge blocks and get your own address blocked: tell me.)
 
-To stop publishing: `sudo tailscale funnel --https=10000 off`.
+To stop publishing: `sudo tailscale funnel --https=8443 off`.
 
 ## 7. First system and first controller
 
-1. Install the app (docs/02) and sign in with the admin account. Server field: `https://<server>.<tailnet>.ts.net:10000`.
+1. Install the app (docs/02) and sign in with the admin account. Server field: `https://<server>.<tailnet>.ts.net:8443`.
 2. Admin screen, Systems tab, add a system. The app shows a **System ID and password once**. Copy them.
 3. Flash the controller, then enter those two values and the server's LAN IP on its setup page (docs/06).
 4. The system shows **Online** in the app within a few seconds.

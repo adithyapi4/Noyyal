@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-broker-user")
@@ -42,6 +42,7 @@ REFRESH_TTL = 90 * 24 * 3600      # refresh token: 90 days
 DEFAULT_ON_SEC = 600              # used when the app does not say how long to water
 
 throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
+event_limiter = logic.RateLimiter(max_events=30, window_sec=3600)   # watering events per system per hour
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
 MAX_BODY_BYTES = 32 * 1024              # larger request bodies are refused with 413
 
@@ -78,15 +79,53 @@ def refuse_if_blocked(ip):
         raise HTTPException(403, BLOCKED_MSG)
 
 
-def strike(ip):
-    """Record one failed login from this address. Raises 403 if that tips it over the limit."""
-    if ip and ip_fails.record(logic.ip_key(ip)):
-        key = logic.ip_key(ip)
-        with db.connect() as con:
+def _block_now(key):
+    with db.connect() as con:
+        already = db.is_ip_blocked(con, key, time.time())
+        if not already:
             db.block_ip(con, key, time.time(), IP_BLOCK_HOURS)
+    ip_fails.forget(key)
+    if not already:
         log.warning("BLOCKED %s after %d failed logins", key, IP_FAIL_MAX)
         audit("system", "ip_blocked", ip=key)
+
+
+def reserve_ip(ip):
+    """Counts a sign-in attempt from this address BEFORE the slow password check, so parallel
+    requests cannot all get a free check. Returns the key to give to ip_failed()/ip_ok()."""
+    if not ip:
+        return None
+    key = logic.ip_key(ip)
+    if not ip_fails.reserve(key):
+        _block_now(key)
         raise HTTPException(403, BLOCKED_MSG)
+    return key
+
+
+def ip_failed(key):
+    """The attempt failed. Blocks the address (403) when it has used up its attempts."""
+    if key and ip_fails.is_full(key):
+        _block_now(key)
+        raise HTTPException(403, BLOCKED_MSG)
+
+
+def ip_ok(key):
+    """The attempt succeeded: give the counted attempt back."""
+    if key:
+        ip_fails.refund(key)
+
+
+# A password check is slow and needs 16 MB of memory, so only a few run at the same time.
+_verify_slots = threading.BoundedSemaphore(4)
+
+
+def check_password(password, stored):
+    if not _verify_slots.acquire(timeout=10):
+        raise HTTPException(503, "The server is busy, try again in a moment")
+    try:
+        return logic.verify_password(password, stored)
+    finally:
+        _verify_slots.release()
 
 
 # ===================================================================== MQTT
@@ -143,6 +182,14 @@ class Bridge:
             self.publish_config(row)
 
     def _on_message(self, client, userdata, msg):
+        # paho's network thread has no handler of its own: an exception here would end it, and the
+        # backend would silently stop receiving anything. Whatever a controller sends, keep going.
+        try:
+            self._handle_message(msg)
+        except Exception:
+            log.exception("Ignored a message that could not be processed (topic %s)", msg.topic)
+
+    def _handle_message(self, msg):
         parsed = logic.parse_device_topic(msg.topic)
         if not parsed or len(msg.payload) > 2048:
             return
@@ -159,11 +206,7 @@ class Bridge:
                     self.online.pop(dev, None)
                 return
             if kind == "ack":
-                ack = None
-                try:
-                    ack = logic.sanitize_ack(json.loads(payload))
-                except ValueError:
-                    pass
+                ack = logic.sanitize_ack(logic.parse_json(payload))
                 entry = self.commands.get(dev, {}).get(ack["id"]) if ack else None
                 if entry is None:
                     return                     # unknown or malformed: ignore
@@ -176,11 +219,7 @@ class Bridge:
                 self.on_ack(dev, dict(entry))
             return
         with self.lock:
-            try:
-                state = json.loads(payload)
-            except ValueError:
-                return
-            state = logic.sanitize_state(state)
+            state = logic.sanitize_state(logic.parse_json(payload))
             if state is None:
                 log.warning("Discarded a malformed status report from %s", dev)
                 return
@@ -242,7 +281,7 @@ class Bridge:
     def publish_config(self, row):
         payload = logic.device_config_payload(
             row["cfg_ver"], row["max_run_sec"], row["tz_min"], json.loads(row["schedules"]),
-            bool(row["catch_up"]))
+            bool(row["catch_up"]), row["max_daily_sec"])
         self.client.publish(f"garden/{row['id']}/config",
                             json.dumps(payload, separators=(",", ":")), qos=1, retain=True)
 
@@ -276,7 +315,7 @@ class Bridge:
         watering and wipe its stored schedules, so it cannot keep running them."""
         dev = row["id"]
         wipe = logic.device_config_payload(row["cfg_ver"] + 1, row["max_run_sec"],
-                                           row["tz_min"], [])
+                                           row["tz_min"], [], False, row["max_daily_sec"])
         if self.connected():
             self.client.publish(f"garden/{dev}/config",
                                 json.dumps(wipe, separators=(",", ":")), qos=1, retain=False)
@@ -351,7 +390,8 @@ def _audit_ack(dev, entry):
 
 
 notifier = push.Notifier(push.FcmSender(FCM_CREDENTIALS), _recipients, _drop_dead_token,
-                         actor_of=bridge.actor_of, on_event=_audit_watering)
+                         actor_of=bridge.actor_of, on_event=_audit_watering,
+                         allow_event=event_limiter.allow)
 bridge.on_report = notifier.feed
 bridge.on_forget = notifier.forget
 bridge.on_ack = _audit_ack
@@ -375,6 +415,22 @@ def broker_user(action, dev_id, password=None):
 
 
 # ===================================================================== app
+_stop_purge = threading.Event()
+
+
+def _purge_audit():
+    try:
+        with db.connect() as con:
+            db.audit_purge(con, time.time() - AUDIT_KEEP_DAYS * 86400)
+    except Exception:
+        log.exception("Could not remove old activity log lines")
+
+
+def _purge_loop():
+    while not _stop_purge.wait(24 * 3600):      # once a day, so a long-running service stays tidy
+        _purge_audit()
+
+
 @asynccontextmanager
 async def lifespan(app):
     if len(JWT_SECRET) < 32:
@@ -382,11 +438,12 @@ async def lifespan(app):
     if not MQTT_PASS:
         raise RuntimeError("GARDEN_MQTT_PASS must be set")
     db.init()
-    with db.connect() as con:
-        db.audit_purge(con, time.time() - AUDIT_KEEP_DAYS * 86400)
+    _purge_audit()
+    threading.Thread(target=_purge_loop, name="audit-purge", daemon=True).start()
     bridge.start()
     notifier.start()
     yield
+    _stop_purge.set()
     notifier.stop()
     bridge.stop()
 
@@ -431,6 +488,8 @@ class ConfigIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=40)
     max_run_sec: int | None = Field(default=None, ge=logic.MIN_MAX_RUN_SEC,
                                     le=logic.HARD_CEILING_SEC)
+    max_daily_sec: int | None = Field(default=None, ge=logic.MIN_MAX_DAILY_SEC,
+                                      le=logic.MAX_MAX_DAILY_SEC)
     tz_min: int | None = Field(default=None, ge=-720, le=840)
     catch_up: bool | None = None
     schedules: list[ScheduleIn] | None = Field(default=None, max_length=logic.MAX_SCHEDULES)
@@ -482,7 +541,8 @@ def current_user(authorization: str = Header(default="")):
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Not signed in")
     try:
-        claims = jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"],
+                            options={"require": ["exp", "iat", "sub"]})
         user_id = int(claims["sub"])
     except (jwt.PyJWTError, KeyError, ValueError):
         raise HTTPException(401, "Session expired")
@@ -506,27 +566,30 @@ def require_admin(user=Depends(current_user)):
 def login(body: LoginIn, request: Request):
     ip = client_ip(request)
     refuse_if_blocked(ip)
+    ipk = reserve_ip(ip)
     key = body.username.strip().lower()
-    wait = throttle.blocked(key)
+    wait = throttle.begin(key)
     if wait:
         # Same work as a real attempt, so a locked name cannot be told apart by speed.
-        logic.verify_password(body.password, logic.DUMMY_HASH)
+        check_password(body.password, logic.DUMMY_HASH)
         log.warning("Login attempt for locked account %r from %s", key, ip or "unknown address")
-        strike(ip)
+        ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
-        ok = logic.verify_password(body.password, row["pw_hash"] if row else logic.DUMMY_HASH)
-        if row and ok:
-            throttle.success(key)
-            audit(key, "login", ip=ip)
+    ok = check_password(body.password, row["pw_hash"] if row else logic.DUMMY_HASH)
+    if row and ok:
+        throttle.success(key)
+        ip_ok(ipk)
+        audit(key, "login", ip=ip)
+        with db.connect() as con:
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
-    # Wrong username or password.
-    throttle.fail(key)                   # real and unknown names alike, so 429 reveals nothing
+    # Wrong username or password (a made-up name is counted like a real one).
+    throttle.fail(key)
     log.warning("Failed login for %r from %s", key, ip or "unknown address")
     audit(key[:64], "login_failed", ip=ip)
-    strike(ip)
+    ip_failed(ipk)
     raise HTTPException(401, "Wrong username or password")
 
 
@@ -576,6 +639,7 @@ def device_view(row, user=None):
         "config": {
             "version": row["cfg_ver"],
             "max_run_sec": row["max_run_sec"],
+            "max_daily_sec": row["max_daily_sec"],
             "tz_min": row["tz_min"],
             "catch_up": bool(row["catch_up"]),
             "schedules": json.loads(row["schedules"]),
@@ -710,28 +774,32 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
     # Everyone who can see a system may edit its schedules. The safety cap
     # (maximum water time), the name and the timezone are admin-only.
     if not user["is_admin"] and (body.name is not None or body.max_run_sec is not None
+                                 or body.max_daily_sec is not None
                                  or body.tz_min is not None or body.catch_up is not None):
         raise HTTPException(403, "Only an admin can change the name, maximum water time, "
-                                 "timezone or catch-up setting")
+                                 "maximum water per day, timezone or catch-up setting")
     name = body.name.strip() if body.name else row["name"]
     max_run = body.max_run_sec if body.max_run_sec is not None else row["max_run_sec"]
+    max_daily = body.max_daily_sec if body.max_daily_sec is not None else row["max_daily_sec"]
     tz_min = body.tz_min if body.tz_min is not None else row["tz_min"]
     catch_up = body.catch_up if body.catch_up is not None else bool(row["catch_up"])
     schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
                  else json.loads(row["schedules"]))
     try:
-        clean = logic.validate_config(max_run, tz_min, schedules)
+        clean = logic.validate_config(max_run, tz_min, schedules, max_daily)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     with db.connect() as con:
         con.execute(
-            "UPDATE devices SET name=?, max_run_sec=?, tz_min=?, schedules=?, catch_up=?, cfg_ver=cfg_ver+1 "
-            "WHERE id=?",
-            (name, clean["max_run_sec"], clean["tz_min"], json.dumps(clean["schedules"]), 1 if catch_up else 0, dev_id))
+            "UPDATE devices SET name=?, max_run_sec=?, max_daily_sec=?, tz_min=?, schedules=?, catch_up=?, "
+            "cfg_ver=cfg_ver+1 WHERE id=?",
+            (name, clean["max_run_sec"], clean["max_daily_sec"], clean["tz_min"],
+             json.dumps(clean["schedules"]), 1 if catch_up else 0, dev_id))
     old = row
     row = get_device(user, dev_id)
     changed = []
     for key, label in (("name", "name"), ("max_run_sec", "maximum water time"),
+                       ("max_daily_sec", "maximum water per day"),
                        ("tz_min", "timezone"), ("catch_up", "catch-up"),
                        ("schedules", "schedules")):
         if old[key] != row[key]:
@@ -796,18 +864,21 @@ def me(user=Depends(current_user)):
 def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(current_user)):
     ip = client_ip(request)
     refuse_if_blocked(ip)
-    wait = pw_throttle.blocked(user["username"])
+    ipk = reserve_ip(ip)
+    wait = pw_throttle.begin(user["username"])
     if wait:
-        strike(ip)
+        ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         row = con.execute("SELECT pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
-        if not logic.verify_password(body.old_password, row["pw_hash"]):
-            pw_throttle.fail(user["username"])
-            audit(user["username"], "password_change_failed", ip=ip)
-            strike(ip)
-            raise HTTPException(403, "Current password is wrong")
-        pw_throttle.success(user["username"])
+    if not check_password(body.old_password, row["pw_hash"]):
+        pw_throttle.fail(user["username"])
+        audit(user["username"], "password_change_failed", ip=ip)
+        ip_failed(ipk)
+        raise HTTPException(403, "Current password is wrong")
+    pw_throttle.success(user["username"])
+    ip_ok(ipk)
+    with db.connect() as con:
         con.execute("UPDATE users SET pw_hash=? WHERE id=?",
                     (logic.hash_password(body.new_password), user["id"]))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others

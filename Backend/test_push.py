@@ -265,7 +265,8 @@ class SenderTests(unittest.TestCase):
         self.assertEqual(msg["data"], {"device_id": "g1"})
 
     def test_invalid_and_error(self):
-        self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(404, "{}")).send("t", "a", "b"), "invalid")
+        self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(404, "{}")).send("t", "a", "b"), "error")   # e.g. wrong project id
+        self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(404, '{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}')).send("t", "a", "b"), "invalid")
         self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(400, '{"error":{"status":"UNREGISTERED"}}')).send("t", "a", "b"), "invalid")
         self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(500, "oops")).send("t", "a", "b"), "error")
 

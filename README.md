@@ -1,4 +1,4 @@
-# Noyyal 1.0.1
+# Noyyal 1.0.2
 
 A home garden watering system you own end to end.
 
@@ -20,7 +20,7 @@ A home garden watering system you own end to end.
 | Folder | What is in it |
 |---|---|
 | `Backend/` | The server: `app.py` (API), `manage.py` (admin tool), tests, and `deploy/` (service file, broker config, scripts) |
-| `Firmware/garden_valve/` | The Arduino sketch (`garden_valve.ino`) and `server_key.h` (the broker's public key, you generate it) |
+| `Firmware/garden_valve/` | The Arduino sketch (`garden_valve.ino`), `server_key.h` (the broker's public key) and `sign_key.h` (your firmware signing public key); you generate both |
 | `App/` | `lib/` (all the app's Dart code) and `android-res/` (launcher icon + notification icon) |
 | `docs/` | The guides below |
 
@@ -30,16 +30,17 @@ A home garden watering system you own end to end.
 |---|---|---|
 | 1 | [Initial deployment](docs/01-Initial-Deployment.md) | Set up the server, broker, backend, Funnel and the first admin |
 | 2 | [Key generation and secrets](docs/07-Keys-and-Secrets.md) | Create every key/password, know where each lives, back them up (also: should I keep the Firebase JSONs?) |
-| 3 | [USB flashing](docs/06-USB-Flashing-Guide.md) | Put the firmware on a controller the first time |
+| 3 | [USB flashing](docs/06-USB-Flashing-Guide.md) | Make the signing key, put the firmware on a controller the first time |
 | 4 | [Building the APK](docs/02-Building-the-APK.md) | Create the Flutter project, add Firebase, build and install the app |
 | 5 | [Test checklist](docs/08-Test-Checklist.md) | Check everything works before you rely on it |
-| - | [OTA updates](docs/05-OTA-Guide.md) | Update a controller's firmware from the server, no cable |
+| - | [OTA updates](docs/05-OTA-Guide.md) | Sign a firmware on your PC and update a controller from the server, no cable |
 | - | [Maintenance](docs/03-Maintenance.md) | Daily commands, backups, updating, troubleshooting |
 | - | [API reference](docs/04-API.md) | Every endpoint and the MQTT message format |
 
 ## How it keeps the water under control
 
 * **Maximum water time**: each system has one. Every opening, manual or scheduled, is capped by it, and the controller enforces it by itself (hard ceiling 4 hours). Only an admin can change it.
+* **Maximum water per day** (default **3 hours**, admin setting): the valve is open at most that long in total in any 24 hours. The controller counts it from its own running time, not from the clock, so a wrong or spoofed time cannot add water. A power cut starts a fresh 24 hours.
 * A new **Start while already watering is refused** (so repeated presses cannot extend a run).
 * Every Start carries an **expiry (30 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
 * The valve is **closed whenever power is lost** and when the controller restarts. Optional **catch-up** resumes a schedule whose time window is still open after a restart.
@@ -51,11 +52,13 @@ A home garden watering system you own end to end.
 * App to server: HTTPS (Tailscale Funnel). Sign-in with short-lived tokens; per-account lockout; **an address is blocked for 24 hours after 5 wrong passwords** (IPv6 by /64), including wrong "current password" entries; request bodies over 32 KB are refused.
 * Controller setup Wi-Fi (`GardenValve-Setup`) is **password protected**, and the saved controller password is never shown on the setup page.
 * Server: the database folder is private to the service user and the service runs with extra systemd restrictions (docs/03, "Server hardening").
-* Known limits: OTA firmware updates are unsigned with one shared password, and the controller clock comes from unauthenticated NTP, so treat your LAN as trusted (docs/05).
+* **Signed firmware updates**: a controller installs a network update only if it is signed with your private key (which never leaves your PC). Updates are closed by default: the backend opens a 5-minute window with a one-time password for each update (docs/05). There is no shared OTA password.
+* Public address: Tailscale Funnel on port **8443**.
+* Known limits: no rollback protection for signed updates; the update file travels unencrypted on the LAN; the controller's clock comes from unauthenticated NTP (the daily limit does not depend on it); a power cut resets the daily count. Treat your LAN as trusted.
 * Controller to broker: **MQTT over TLS only**, pinned to your broker's key; each controller can only read its own commands/settings and write its own status.
 * Admin-only: creating systems and users, who sees what, the maximum water time, the activity log.
 * Everything important is written to a permanent **activity log** (Admin > Activity, or `manage.py audit`).
 
 ## Version
 
-1.0.1 (see `CHANGELOG.md`). Backend `/api/health` reports it, the controller reports it as `fw`.
+1.0.2 (see `CHANGELOG.md`). Backend `/api/health` reports it, the controller reports it as `fw`.

@@ -108,6 +108,20 @@ Future<bool> confirmDialog(
   return result == true;
 }
 
+/// Copies a password and empties the clipboard again after a minute, if it still holds it.
+/// (Flutter cannot mark the clip as sensitive without native Android code; this is the simple version.)
+Future<void> _copySecret(String value) async {
+  await Clipboard.setData(ClipboardData(text: value));
+  Future.delayed(const Duration(seconds: 60), () async {
+    try {
+      final now = await Clipboard.getData(Clipboard.kTextPlain);
+      if (now?.text == value) await Clipboard.setData(const ClipboardData(text: ''));
+    } catch (_) {
+      // Android may refuse clipboard access once the app is in the background: nothing to do.
+    }
+  });
+}
+
 Widget _copyRow(BuildContext context, String label, String value) {
   return ListTile(
     contentPadding: EdgeInsets.zero,
@@ -119,7 +133,7 @@ Widget _copyRow(BuildContext context, String label, String value) {
     trailing: IconButton(
       icon: const Icon(Icons.copy),
       tooltip: 'Copy',
-      onPressed: () => Clipboard.setData(ClipboardData(text: value)),
+      onPressed: () => _copySecret(value),
     ),
   );
 }

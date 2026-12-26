@@ -29,6 +29,14 @@ String fmtMinutes(int sec) {
   return t;
 }
 
+/// For text fields: 10800 -> "3", 5400 -> "1.5"
+String fmtHours(int sec) {
+  var t = (sec / 3600).toStringAsFixed(2);
+  t = t.replaceFirst(RegExp(r'0+$'), '');
+  t = t.replaceFirst(RegExp(r'\.$'), '');
+  return t;
+}
+
 const _dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']; // index = bit number
 
 String daysSummary(int days) {

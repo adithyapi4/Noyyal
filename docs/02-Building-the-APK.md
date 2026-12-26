@@ -37,7 +37,7 @@ Copy-Item -Recurse -Force <path-to>\Noyyal\App\lib\* lib\
 flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.1+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.2+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -61,12 +61,15 @@ minSdk = 23
    <uses-permission android:name="android.permission.INTERNET"/>
    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
    ```
-2. In the `<application` tag set these three attributes (add the ones that are missing, change the existing label):
+2. In the `<application` tag set these attributes (add the ones that are missing, change the existing label):
    ```xml
    android:label="Noyyal"
    android:icon="@mipmap/ic_launcher"
    android:roundIcon="@mipmap/ic_launcher_round"
+   android:allowBackup="false"
    ```
+   `allowBackup="false"` keeps Android from copying the app's saved sign-in to a cloud backup or to another phone. (The sign-in is kept in
+   Android's encrypted storage; this is an extra layer. If the line is already there, make sure it says `false`.)
 3. Inside `<application ...>`, next to the existing `<activity>` (not inside it), add:
    ```xml
    <meta-data android:name="com.google.firebase.messaging.default_notification_icon"
@@ -105,7 +108,7 @@ Skip this section if you do not want notifications; the app works without it, an
    flutter run
    ```
    The first build takes several minutes. Optional: bake your server address into the app so nobody types it:
-   `flutter run --dart-define=SERVER_URL=https://<server>.<tailnet>.ts.net:10000`
+   `flutter run --dart-define=SERVER_URL=https://<server>.<tailnet>.ts.net:8443`
 
 ## 6. Sign the release (do this once, keep the key forever)
 
@@ -183,7 +186,7 @@ over the old app. Settings and the sign-in survive.
 | Build fails on the NDK | Install the NDK (Side by side) in the Android Studio SDK Manager, then `flutter clean` |
 | "Building with plugins requires symlink support" | Turn on Windows Developer Mode |
 | A counter demo appears | `lib\main.dart` is the template; copy the files from `App\lib` again |
-| "Secure connection failed" at sign-in | The server address must start with `https://` and include `:10000`; check `/api/health` in the phone browser |
+| "Secure connection failed" at sign-in | The server address must start with `https://` and include `:8443`; check `/api/health` in the phone browser |
 | No notifications | Firebase values empty or wrong; `GARDEN_FCM_CREDENTIALS` not set on the server; notifications blocked in the phone's app settings; check the log line "Push notifications are on" |
 | Build error mentioning `google-services` | You do not need that file or its Gradle plugin; remove them if you added them |
 | After the version update the old app is not replaced | The new APK was signed with a different key. Uninstall once, reinstall, and keep the same key from now on |

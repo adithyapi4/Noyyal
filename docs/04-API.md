@@ -1,6 +1,6 @@
-# 4. API reference (Noyyal 1.0.1)
+# 4. API reference (Noyyal 1.0.2)
 
-Base address: `https://<server>.<tailnet>.ts.net:10000` (or `http://127.0.0.1:8765` on the server).
+Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
 (`GARDEN_DEBUG_DOCS=1` turns on `/docs` and `/openapi.json`; do not leave that on while public).
 
@@ -20,7 +20,7 @@ The access token lasts 30 minutes; the refresh token lasts 90 days and is used o
 | 422 | Invalid value; the message says which (for field errors `detail` can be a list) |
 | 413 | Request body larger than 32 KB |
 | 429 | Account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries |
-| 503 | The internal message service is unavailable, try again |
+| 503 | The internal message service is unavailable, or the server is busy checking other passwords: try again |
 
 **Roles.** *Admin*: sees every system, adds/deletes systems, manages users, sets maximum water time/name/timezone/catch-up,
 reads the activity log. *User*: sees only the systems granted to them; may Start/Stop, edit schedules, set their own notifications.
@@ -40,13 +40,14 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   "config": {
     "version": 4,
     "max_run_sec": 900,
+    "max_daily_sec": 10800,
     "tz_min": 330,
     "catch_up": false,
     "schedules": [ {"en": true, "days": 127, "h": 6, "m": 0, "dur": 600} ]
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "rssi": -58, "fw": "1.0.1", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.2", "time_ok": true, "reported_at": 1790000000.5
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -57,6 +58,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 * `status.online`: `true`/`false`, or `null` if the controller was never seen. `valve`: `"on"`/`"off"`/`null`.
   `source`: why it is on: `manual`, `schedule`, `catchup`. `last`: why it last closed: `timeout`, `manual_off`, `boot`, `ota`...
   `config_applied`: the controller has confirmed the latest `config.version`.
+  `daily_left_sec`: water still allowed in the next 24 hours (`config.max_daily_sec` minus what the controller used), or `null` if not reported.
 * `command` (or `null`): the most recent Start/Stop for 10 minutes. `status` is `sent` (waiting), `confirmed`, `rejected`
   or `no_response` (nothing after 20 s).
 
@@ -80,16 +82,17 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 | `POST /api/devices/{id}/rotate-password` | admin | | `{"device_id","password"}` (new controller password; old one stops working) |
 | `DELETE /api/devices/{id}` | admin | | 204. Stops the valve, wipes its schedules, removes its broker login and retained messages |
 | `POST /api/devices/{id}/valve` | any | `{"action":"on"\|"off","duration_sec"?}` | `{"sent":true,"command":{...},"command_id":"a1b2c3d4"}` |
-| `PUT /api/devices/{id}/config` | any\* | any of `name`, `max_run_sec`, `tz_min`, `catch_up`, `schedules` | the updated system |
+| `PUT /api/devices/{id}/config` | any\* | any of `name`, `max_run_sec`, `max_daily_sec`, `tz_min`, `catch_up`, `schedules` | the updated system |
 | `PUT /api/devices/{id}/notifications` | any | `{"enabled":true\|false}` | the system. **Only changes the caller's own setting** |
 
-\* Non-admins may only send `schedules`. `name`, `max_run_sec`, `tz_min`, `catch_up` give 403.
+\* Non-admins may only send `schedules`. `name`, `max_run_sec`, `max_daily_sec`, `tz_min`, `catch_up` give 403.
 
 **Valve rules.** `on`: 409 if the controller is offline or already watering; 422 if `duration_sec` is more than the
 system's `max_run_sec` (default duration when omitted: 600 s, or the maximum if that is lower). `off` is always accepted.
-A 200 means "sent", not "done": watch `command.status`.
+A 200 means "sent", not "done": watch `command.status`. If the controller's daily limit is used up it answers `rejected` (reason `daily_limit`).
 
-**Config rules.** `max_run_sec` 10 to 14400; at most 3 schedules; each `{"en","days","h","m","dur"}` with `dur` at most
+**Config rules.** `max_run_sec` 10 to 14400; `max_daily_sec` 60 to 86400 (default 10800 = 3 h); at most 3 schedules;
+the enabled schedules that fall on the same weekday must add up to no more than `max_daily_sec`; each `{"en","days","h","m","dur"}` with `dur` at most
 `max_run_sec`; an enabled schedule needs at least one day; `tz_min` -720 to 840 (India = 330). A `schedules` list replaces
 the whole list. Every successful change raises `config.version` and is pushed to the controller.
 
@@ -117,13 +120,13 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true,"mqtt":true,"version":"1.0.1"}` |
+| `GET /api/health` | none | `{"ok":true,"mqtt":true,"version":"1.0.2"}` |
 | `GET /api/ip` | none | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session
 
 ```bash
-BASE=https://<server>.<tailnet>.ts.net:10000
+BASE=https://<server>.<tailnet>.ts.net:8443
 TOKEN=$(curl -s $BASE/api/login -H 'content-type: application/json' \
         -d '{"username":"alice","password":"<password>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
 curl -s $BASE/api/devices -H "authorization: Bearer $TOKEN"
@@ -140,10 +143,10 @@ and **read** only `cmd`, `config`. The backend (`backend` login) can do everythi
 
 | Topic | Direction | Content |
 |---|---|---|
-| `cmd` | to controller, never retained | `{"cmd":"on","duration":600,"id":"a1b2c3d4","exp":1790000030}`, `{"cmd":"off","id":"..."}`, `{"cmd":"status"}`. A Start without `exp`, with a past `exp`, or while the controller has no clock is refused |
-| `ack` | from controller | `{"id","cmd","ok":true\|false,"reason":"","valve":"on"\|"off"}`. `reason` when `ok` is false: `expired`, `no_time`, `already_on`, `bad`. `already_off` on an `ok` Stop |
-| `config` | to controller, retained | `{"ver":4,"maxRunSec":900,"tzMin":330,"catchUp":false,"schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600}]}` |
-| `state` | from controller, retained | `{"valve","src","remainingSec","last","maxRunSec","cfgVer","timeOk","ts","rssi","uptime","fw","ip"}` |
+| `cmd` | to controller, never retained | `{"cmd":"on","duration":600,"id":"a1b2c3d4","exp":1790000030}`, `{"cmd":"off","id":"..."}`, `{"cmd":"status"}`, `{"cmd":"ota","id":"...","exp":...,"pw":"<one-time password>","win":300}`. A Start without `exp` or `duration`, with a past `exp`, or while the controller has no clock is refused. `ota` opens a network-update window (docs/05); only the backend can send it |
+| `ack` | from controller | `{"id","cmd","ok":true\|false,"reason":"","valve":"on"\|"off"}`. `reason` when `ok` is false: `expired`, `no_time`, `already_on`, `bad`, `daily_limit` (Start refused, nothing left today), `valve_on` (`ota` refused while watering). `already_off` on an `ok` Stop |
+| `config` | to controller, retained | `{"ver":4,"maxRunSec":900,"maxDailySec":10800,"tzMin":330,"catchUp":false,"schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600}]}` |
+| `state` | from controller, retained | `{"valve","src","remainingSec","last","maxRunSec","dailyLeftSec","cfgVer","timeOk","ts","rssi","uptime","fw","ip"}` |
 | `online` | from controller, retained | `online` / `offline` (the last-will message) |
 
 The backend discards any `state` or `ack` message that is malformed (wrong types, out-of-range numbers, unknown id).

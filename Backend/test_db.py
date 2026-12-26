@@ -144,6 +144,21 @@ class Migration(unittest.TestCase):
                 row = con.execute("SELECT is_admin FROM users WHERE username='old'").fetchone()
                 self.assertEqual(row["is_admin"], 0)
 
+class MigrationTests(unittest.TestCase):
+    def test_older_database_gets_the_daily_limit_column(self):
+        import sqlite3
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        con.executescript("""
+            CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, pw_hash TEXT, created_at INTEGER);
+            CREATE TABLE devices(id TEXT PRIMARY KEY, name TEXT, max_run_sec INTEGER NOT NULL,
+                                 tz_min INTEGER NOT NULL, cfg_ver INTEGER NOT NULL DEFAULT 1,
+                                 schedules TEXT NOT NULL DEFAULT '[]', created_at INTEGER);
+            INSERT INTO devices VALUES('g1','Lawn',900,330,1,'[]',1);""")
+        db.migrate(con)
+        self.assertEqual(con.execute("SELECT max_daily_sec FROM devices").fetchone()[0], 10800)
+        db.migrate(con)                       # running it again changes nothing
+
 
 if __name__ == "__main__":
     unittest.main()

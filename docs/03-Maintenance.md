@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.1"}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.2"}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -47,12 +47,13 @@ noyyal-admin unblock all
 ```
 
 If you block yourself, use the command above from the server. To check that blocking works at all, open
-`https://<server>.<tailnet>.ts.net:10000/api/ip` from a phone on mobile data: you must see your own address.
+`https://<server>.<tailnet>.ts.net:8443/api/ip` from a phone on mobile data: you must see your own address.
 If it shows `"ip":null`, the Funnel proxy is not passing the caller's address; blocking by address is then inactive
 (the per-account lockout, 5 wrong passwords = 15 minutes, still works). Never "fix" this by trusting a header from the internet.
 
 ## Account lockout
 
+Attempts are counted **before** the password is checked, so many requests sent at the same moment cannot win extra tries, and only 4 password checks run at a time.
 After 5 wrong passwords for one user name the account is locked for 15 minutes ("Too many attempts"). It behaves the same
 for names that do not exist, so the message cannot be used to find out who has an account. Someone who knows your user
 name can therefore keep your account locked, 15 minutes at a time, from addresses that are not yet blocked; the address
@@ -67,8 +68,8 @@ These keep other users and programs on the same server (for example FreePBX) awa
    and several `Protect...` options. Check: `ls -ld /var/lib/garden` shows `drwx------ garden garden`, and
    `ls -l /var/lib/garden/` shows only `-rw-------` files. If you installed an older version, run
    `sudo chmod 700 /var/lib/garden && sudo chmod 600 /var/lib/garden/*.db*` and install the new service file (see "Updating").
-2. **Passwords on command lines.** The OTA password (`espota.py -a`) and, for a moment, a controller password while it is added to
-   the broker (`mosquitto_passwd -b`) appear in the process list while those commands run. Any other account on the
+2. **Passwords on command lines.** The one-time update password (`espota.py -a`, valid for one update only) and, for a moment, a controller password
+   while it is added to the broker (`mosquitto_passwd -b`) appear in the process list while those commands run. Any other account on the
    server could read them with `ps`. If other people or services have shell access to this machine, hide other users'
    processes (optional; test with a reboot and keep a way to reach the console):
 
@@ -82,7 +83,9 @@ These keep other users and programs on the same server (for example FreePBX) awa
    Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
 3. **Pin the library versions** once the install works, so a later `pip install` cannot change them by surprise:
    `sudo /opt/garden-backend/venv/bin/pip freeze | sudo tee /opt/garden-backend/requirements-lock.txt`, and use
-   `pip install -r requirements-lock.txt` when you reinstall. Now and then run `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit`
+   `pip install -r requirements-lock.txt` when you reinstall. For a lock file that also checks file hashes, install `pip-tools` in a separate
+   virtual environment and run `pip-compile --generate-hashes requirements.txt -o requirements-lock.txt` (needs internet; I could not generate one here), then
+   `pip install --require-hashes -r requirements-lock.txt`. Now and then run `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit`
    to see known problems in those libraries (needs internet).
 
 ## Activity log
@@ -103,7 +106,7 @@ What matters, and where it is:
 | What | Where | Why |
 |---|---|---|
 | Database (users, systems, schedules, activity log) | `/var/lib/garden/garden.db` | Everything the app shows |
-| Secrets file | `/etc/garden/backend.env` | Sign-in signing key, broker password, OTA password |
+| Secrets file | `/etc/garden/backend.env` | Sign-in signing key, broker password |
 | Broker logins and rules | `/etc/mosquitto/passwd`, `/etc/mosquitto/acl`, `/etc/mosquitto/conf.d/garden.conf` | Controllers' passwords |
 | **Broker TLS key** | `/etc/mosquitto/certs/garden.key` (+ `garden.crt`) | Losing it means re-flashing every controller (docs/07) |
 | Push key (if used) | `/etc/garden/fcm-service-account.json` | Notifications |
@@ -139,7 +142,12 @@ cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd
 sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 --no-pager
 ```
 
-The database upgrades itself. If something is wrong, stop the service, restore the backup file over
+The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
+(1.0.2 adds `message_size_limit` and `tls_version`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
+the new lines over and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.1 or older:** controllers running older firmware cannot be updated over the network to 1.0.2 (the update method changed):
+flash them once over USB (docs/06). Run `sudo chmod 700 /var/lib/garden` too (docs section "Server hardening").
+If something is wrong, stop the service, restore the backup file over
 `/var/lib/garden/garden.db`, put the old code back, and start it again.
 Controllers are updated separately (docs/05); apps are updated by installing a new APK (docs/02).
 
@@ -172,6 +180,18 @@ sudo systemctl restart garden-backend                   # forget it in memory
 
 The activity log keeps a line saying it existed (name only). `noyyal-admin audit-purge` removes log lines if you want that too.
 
+## Daily water limit
+
+Every system has a **maximum water per day** (admin setting, default **3 hours**): the valve may be open at most that long in total in any 24 hours,
+whether started by hand, by a schedule or by catch-up. The controller counts it from its own running time, **not from the clock**, so a wrong or
+spoofed time cannot give extra water. What it does at the limit:
+
+* A Start (or schedule) when nothing is left is refused: the app says "The daily water limit ... is used up"; the activity log shows the refusal.
+* A run that would go past the limit is shortened to what is left; a run that hits the limit stops ("Stopped: the daily water limit was reached").
+* The app shows `Per day 3 h (2 h left)` under the system.
+* Schedules must fit: the schedules that fall on the same weekday must add up to no more than the limit (the app tells you if not).
+* **A power cut or restart starts a fresh 24 hours** (the controller does not remember across power loss). This is a safety net against mistakes, not accounting.
+
 ## Time
 
 Schedules need the **controller's** clock, which it gets from internet time servers at power-on. The server's clock matters
@@ -181,8 +201,8 @@ for command expiry (30 s): keep it synchronised: `timedatectl` should say `Syste
 
 ```bash
 tailscale funnel status
-sudo tailscale funnel --bg --https=10000 http://127.0.0.1:8765     # turn on
-sudo tailscale funnel --https=10000 off                            # turn off
+sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8765     # turn on
+sudo tailscale funnel --https=8443 off                            # turn off
 ```
 
 If Funnel stops working after a Tailscale update or reboot, run the first command and, if needed, the "turn on" line again.
@@ -198,6 +218,8 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | System shows Offline | Controller power/Wi-Fi; its serial monitor shows why (docs/06). TLS problem if `server_key.h` does not match the broker's key (`sudo garden-make-cert` reprints it). Wrong ID/password: rotate in the app and re-enter on the controller |
 | Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than 30 s |
 | Start refused "clock is not set yet" | The controller has no internet time yet; wait a minute |
+| Start refused "daily water limit ... used up" | The system already watered its maximum in the last 24 hours (see "Daily water limit"). Wait, or an admin raises the limit; a power cut also resets it |
+| Setup page `GardenValve-Setup` shows after every power cut | The router takes longer than `WIFI_CONNECT_TIMEOUT_SEC` (default 240 s) to start: raise it in the sketch and flash again (docs/06) |
 | `/api/health` shows `"mqtt":false` | Broker down or `GARDEN_MQTT_PASS` wrong: `sudo journalctl -u mosquitto -n 30` |
 | Backend does not start | `sudo journalctl -u garden-backend -n 50`. Common: `GARDEN_JWT_SECRET` missing, or the port 8765 is in use |
 | New system never appears online | The helper that adds broker logins failed: check the sudoers line (docs/01, 3d) and `sudo systemctl restart mosquitto` once |

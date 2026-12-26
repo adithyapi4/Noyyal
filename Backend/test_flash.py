@@ -6,10 +6,15 @@ import unittest
 import flash
 
 
-def write(tmp, name, size, first=b"\xe9"):
+def write(tmp, name, size, first=b"\xe9", sig=260):
+    """A fake image of `size` bytes of firmware followed by a fake signature block of `sig` bytes
+    (the last 4 bytes hold sig, like the ESP8266 core's signing.py writes it)."""
+    import struct
     path = os.path.join(tmp, name)
     with open(path, "wb") as f:
         f.write(first + b"\x00" * (size - 1))
+        if sig:
+            f.write(b"\x5a" * (sig - 4) + struct.pack("<L", sig))
     return path
 
 
@@ -20,26 +25,49 @@ class Firmware(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_good_image(self):
-        self.assertEqual(flash.check_firmware(write(self.tmp.name, "garden_valve.ino.bin", 400_000)), 400_000)
+    def test_good_signed_image(self):
+        path = write(self.tmp.name, "garden_valve.ino.bin.signed", 400_000)
+        self.assertEqual(flash.check_firmware(path), 400_260)
+
+    def test_rejects_unsigned_files(self):
+        with self.assertRaises(flash.FlashError) as cm:
+            flash.check_firmware(write(self.tmp.name, "garden_valve.ino.bin", 400_000, sig=0))
+        self.assertIn("signed", str(cm.exception))
+        with self.assertRaises(flash.FlashError) as cm:        # right name, but no signature inside
+            flash.check_firmware(write(self.tmp.name, "garden_valve.ino.bin.signed", 400_000, sig=0))
+        self.assertIn("signature", str(cm.exception))
 
     def test_rejects_the_usb_only_image(self):
         with self.assertRaises(flash.FlashError) as cm:
-            flash.check_firmware(write(self.tmp.name, "garden_valve.ino.with_bootloader.bin", 400_000))
+            flash.check_firmware(write(self.tmp.name, "garden_valve.ino.with_bootloader.bin.signed", 400_000))
         self.assertIn("with_bootloader", str(cm.exception))
 
     def test_rejects_wrong_type_size_header_and_missing(self):
         for name, size, first in (("x.elf", 400_000, b"\xe9"), ("x.bin.gz", 400_000, b"\xe9"),
-                                  ("tiny.bin", 1000, b"\xe9"), ("big.bin", flash.MAX_FIRMWARE_BYTES + 1, b"\xe9"),
-                                  ("text.bin", 400_000, b"#")):
+                                  ("tiny.bin.signed", 1000, b"\xe9"),
+                                  ("big.bin.signed", flash.MAX_FIRMWARE_BYTES + 1, b"\xe9"),
+                                  ("text.bin.signed", 400_000, b"#")):
             with self.assertRaises(flash.FlashError, msg=name):
                 flash.check_firmware(write(self.tmp.name, name, size, first))
         with self.assertRaises(flash.FlashError):
-            flash.check_firmware(os.path.join(self.tmp.name, "nope.bin"))
+            flash.check_firmware(os.path.join(self.tmp.name, "nope.bin.signed"))
 
-    def test_size_limits_are_inclusive(self):
-        flash.check_firmware(write(self.tmp.name, "a.bin", flash.MAX_FIRMWARE_BYTES))
-        flash.check_firmware(write(self.tmp.name, "b.bin", flash.MIN_FIRMWARE_BYTES))
+    def test_size_limits_apply_to_the_image_without_its_signature(self):
+        flash.check_firmware(write(self.tmp.name, "a.bin.signed", flash.MAX_FIRMWARE_BYTES))
+        flash.check_firmware(write(self.tmp.name, "b.bin.signed", flash.MIN_FIRMWARE_BYTES))
+
+    def test_signature_length_reader(self):
+        import struct
+        self.assertEqual(flash.signature_length(struct.pack("<L", 260)), 260)
+        for bad in (0, 3, 67, 1029, 2 ** 31):
+            self.assertIsNone(flash.signature_length(struct.pack("<L", bad)), msg=bad)
+        self.assertIsNone(flash.signature_length(b"ab"))
+
+    def test_one_time_password_is_random_and_long_enough(self):
+        a, b = flash.new_ota_password(), flash.new_ota_password()
+        self.assertNotEqual(a, b)
+        self.assertGreaterEqual(len(a), 16)
+        self.assertLessEqual(len(a), 40)       # the firmware accepts 16 to 40 characters
 
 
 class Target(unittest.TestCase):

@@ -219,9 +219,9 @@ def cmd_flash(a):
     try:
         size = flash.check_firmware(a.firmware)
 
-        ota_password = os.environ.get("GARDEN_OTA_PASSWORD", "")
-        if not ota_password:
-            raise flash.FlashError("GARDEN_OTA_PASSWORD is not set in /etc/garden/backend.env")
+        if not mqtt[3]:
+            raise flash.FlashError("GARDEN_MQTT_PASS is not set in /etc/garden/backend.env (needed to open the "
+                                   "controller's update window).")
         espota = pathlib.Path(a.espota or os.environ.get("GARDEN_ESPOTA", flash.DEFAULT_ESPOTA))
         if not espota.is_file():
             raise flash.FlashError(f"espota.py not found at {espota}. Copy it from your Arduino ESP8266 "
@@ -231,8 +231,6 @@ def cmd_flash(a):
         if a.ip:
             ip = flash.check_target_ip(a.ip)
         else:
-            if not mqtt[3]:
-                raise flash.FlashError("GARDEN_MQTT_PASS is not set; pass --ip instead.")
             state, online = flash.read_status(row["id"], *mqtt)
             if online != "online":
                 raise flash.FlashError("The controller is not online (or has never connected). "
@@ -248,19 +246,25 @@ def cmd_flash(a):
         print(f"Firmware : {a.firmware} ({size} bytes)")
         if current_fw:
             print(f"Running  : {current_fw}")
-        cmd = flash.build_command(sys.executable, espota, ip, ota_password, a.firmware)
         if a.dry_run:
-            print("Dry run, would run:\n  " + flash.masked(cmd))
+            cmd = flash.build_command(sys.executable, espota, ip, "<one-time password>", a.firmware)
+            print("Dry run. It would ask the controller to open a 5 minute update window with a one-time "
+                  "password, then run:\n  " + flash.masked(cmd))
             return
         if not a.yes and input("Flash this controller now? Any watering is stopped first. [y/N] ").strip().lower() != "y":
             sys.exit("Cancelled.")
+        print("Asking the controller to open its update window...")
+        ota_password = flash.new_ota_password()
+        flash.open_ota_window(row["id"], *mqtt, ota_password)
+        cmd = flash.build_command(sys.executable, espota, ip, ota_password, a.firmware)
         print("Uploading, this takes about a minute...")
         audit_id = log_cli("firmware_flash", row["id"], result="failed",
                            file=os.path.basename(a.firmware), size=size, ip=ip, was=current_fw)
         if subprocess.run(cmd).returncode != 0:
-            raise flash.FlashError("The upload failed. Check that the controller is on the same network, "
-                                   "that OTA_PASSWORD in its firmware matches GARDEN_OTA_PASSWORD, "
-                                   "and that it was flashed over USB with a version that has network updates.")
+            raise flash.FlashError("The upload failed. The most common cause is firmware signed with a different "
+                                   "key than the sign_key.h inside the controller (it then rejects the update "
+                                   "and keeps running the old version). Otherwise check that the controller is "
+                                   "on the same network and try again.")
 
         with db.connect() as con:
             con.execute("UPDATE audit SET result='ok' WHERE id=?", (audit_id,))
@@ -298,9 +302,9 @@ def main():
         s.set_defaults(fn=fn)
 
     sub.add_parser("list").set_defaults(fn=cmd_list)
-    f = sub.add_parser("flash", help="push a firmware .bin to a controller over the LAN")
+    f = sub.add_parser("flash", help="push a SIGNED firmware (.bin.signed) to a controller over the LAN")
     f.add_argument("device_id")
-    f.add_argument("firmware", help="the plain <sketch>.ino.bin file")
+    f.add_argument("firmware", help="the signed file, <sketch>.ino.bin.signed (docs/05)")
     f.add_argument("--ip", help="the controller's LAN address (default: look it up)")
     f.add_argument("--espota", help="path to espota.py")
     f.add_argument("--yes", action="store_true", help="do not ask for confirmation")

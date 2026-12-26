@@ -33,22 +33,35 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
       (`mosquitto_pub -h <server LAN ip> -p 8883 --cafile /etc/mosquitto/certs/garden.crt --insecure -u <id> -P <pw> -t garden/<id>/cmd -m '{}'`) shows nothing.
 - [ ] The controller reconnects after: a Mosquitto restart, a Wi-Fi drop, a server reboot.
 - [ ] Watch free memory/resets in the serial monitor for a few hours.
+- [ ] A message over 4 KB is refused by the broker (`message_size_limit`), and `openssl s_client -connect <server LAN ip>:8883 -tls1_1` fails (TLS 1.2 only).
+- [ ] Oddly shaped messages do not hurt the backend: as the controller's login (docs/08 D, ACL check), publish `python3 -c "print('['*2000+']'*2000)"` to `garden/<id>/state`; afterwards `sudo journalctl -u garden-backend -n 20` shows at most a "could not be processed" line and the app still updates the system's status.
+
+## D1. Daily water limit
+- [ ] Admin, system settings: "Maximum water per day (hours)" shows 3. Set it to 0.05 (3 minutes) for the test.
+- [ ] Start a 2 minute run, let it finish, then Start another 2 minutes: it runs only about 1 minute and stops by itself ("daily water limit was reached").
+- [ ] A third Start is refused: "The daily water limit ... is used up". The app's info line shows `Per day ... (0 s left)`.
+- [ ] A schedule at that time does not open the valve (Serial Monitor: `daily limit`).
+- [ ] Saving three schedules that add up to more than the limit on one day is refused with a message.
+- [ ] Unplugging and replugging the controller gives a fresh 24 hours. Set the limit back to 3 hours afterwards.
+- [ ] Change the server's clock or switch the schedule time by hand: the limit does not change (it does not use the clock).
 
 ## D2. Controller setup network
 - [ ] `GardenValve-Setup` asks for a password to join (your `SETUP_AP_PASSWORD`); a wrong one is refused.
-- [ ] Open the setup page again: the System password field is **empty**, and View Source of the page shows no password. Saving with that field empty keeps the old password (the controller still connects).
-- [ ] Switch your home router off, power the controller on: after about 30 s `GardenValve-Setup` appears (with a password). Switch the router on: within a few minutes the controller connects by itself.
+- [ ] Open the setup page again (the setup page has only Wi-Fi, Setup and Exit; no Erase, Update or Info): the System password field is **empty**, and View Source of the page shows no password. Saving with that field empty keeps the old password (the controller still connects).
+- [ ] Switch your home router off, power the controller on: nothing appears for about 4 minutes, then `GardenValve-Setup` appears (with a password). With the router starting slowly (about 150 s) the controller joins your Wi-Fi by itself and the setup network never appears.
 - [ ] A Start command with no duration (for example `mosquitto_pub ... '{"cmd":"on","id":"aaaaaaaa","exp":<future time>}'` as the backend) is refused with reason `bad` (valve stays closed).
 
 ## E. Internet access and login
 - [ ] On mobile data, `/api/health` and `/api/ip` work; `/api/ip` shows `"ip_rules_active": true`.
 - [ ] Sign in from the app over mobile data.
 - [ ] Five wrong passwords from one address blocks it (use a spare phone or hotspot, not your main one).
+- [ ] Many wrong passwords sent at the same moment do not get more than 5 checks: from your PC, `for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' -H 'content-type: application/json' -d '{"username":"nobody","password":"x"}' https://<server>.<tailnet>.ts.net:8443/api/login & done; wait` shows at most five `401` and then `403`/`429`. (This blocks your own address for 24 h: use `noyyal-admin unblock` afterwards.)
+- [ ] `curl -s -H 'X-Forwarded-For: 1.2.3.4' https://<server>.<tailnet>.ts.net:8443/api/ip` still shows your real address.
 - [ ] `noyyal-admin blocked` lists it, `noyyal-admin unblock <ip>` frees it.
 - [ ] A locked account says "try again in N seconds", and a user name that does not exist says the same after 5 tries.
 - [ ] Five wrong "current password" entries in Change password block the address too, and `noyyal-admin audit` shows them as "Wrong current password".
 - [ ] A blocked address becomes free by itself after 24 hours (or `noyyal-admin unblock`).
-- [ ] `curl -s -o /dev/null -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @<a 100 KB file> https://<server>.<tailnet>.ts.net:10000/api/login` prints `413`.
+- [ ] `curl -s -o /dev/null -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @<a 100 KB file> https://<server>.<tailnet>.ts.net:8443/api/login` prints `413`.
 - [ ] `ls -ld /var/lib/garden` shows `drwx------` and `ls -l /var/lib/garden` only `-rw-------`.
 
 ## F. Users and permissions
@@ -73,10 +86,13 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Delete a system: it leaves the list; the controller goes offline; `mosquitto_sub ... --retained-only -W 3` shows nothing for it.
 - [ ] Delete a user: their sessions end.
 
-## I. Firmware updates from the server
-- [ ] `noyyal-admin flash <id> <file> --dry-run` passes, then the real flash works.
-- [ ] A wrong OTA password fails safely.
-- [ ] The valve is closed during the flash.
+## I. Firmware updates from the server (docs/05)
+- [ ] `noyyal-admin flash <id> <file>.bin.signed --dry-run` passes, then the real flash works.
+- [ ] A plain unsigned `.bin` is refused by `noyyal-admin flash` ("Expected a signed firmware file").
+- [ ] Firmware signed with a **different** key (make a throwaway key pair) is uploaded but rejected by the controller: it keeps its old version and keeps working. (The Serial Monitor shows a firmware update error.)
+- [ ] With no flash running, a plain `python3 espota.py -i <controller ip> -p 8266 -a anything -f <file>` from another LAN machine gets no accepted update (the window is closed).
+- [ ] Flash while the valve is open: refused ("The valve is open").
+- [ ] The valve is closed during a real flash, and the update window closes by itself afterwards (Serial Monitor: `Network update window closed` after 5 minutes if no update ran).
 - [ ] The new firmware version shows in the app and in the activity log.
 
 ## J. Activity log
@@ -89,3 +105,5 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] The app title is "Noyyal"; the server field starts with `https://`.
 - [ ] Rotating the phone, dark mode and returning from the background all behave.
 - [ ] Airplane mode gives a clear error, not a crash.
+- [ ] Copying a new system's password: after a minute the clipboard no longer holds it (while the app is still open).
+- [ ] `adb shell dumpsys package com.example.noyyal | grep -i allowBackup` does not list `ALLOW_BACKUP` (or: Android Settings shows no cloud backup for the app).

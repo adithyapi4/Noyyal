@@ -6,6 +6,9 @@ import ipaddress
 import json
 import os
 import pathlib
+import secrets
+import struct
+import time
 
 # The largest sketch an "OTA: ~1019KB" flash layout can take (the new image is written
 # next to the running one).
@@ -19,8 +22,20 @@ class FlashError(Exception):
     """A problem to show to the admin as plain text."""
 
 
+def signature_length(data_tail):
+    """Length of the signature block at the end of a signed image (including its 4-byte length),
+    or None when the file does not end like one. Layout written by the ESP8266 core's
+    signing.py:  <image> <RSA signature> <uint32 little-endian: signature length + 4>."""
+    if len(data_tail) < 4:
+        return None
+    (total,) = struct.unpack("<L", data_tail[-4:])
+    return total if 4 + 64 <= total <= 4 + 1024 else None     # RSA 512 to 8192 bit keys
+
+
 def check_firmware(path):
-    """Refuse anything that is clearly not an ESP8266 sketch image. Returns its size."""
+    """Refuse anything that is clearly not a SIGNED ESP8266 sketch image. Returns its size.
+    (Controllers install only firmware signed with the key in their sign_key.h; the check of
+    the signature itself is done by the controller.)"""
     p = pathlib.Path(path)
     if not p.is_file():
         raise FlashError(f"File not found: {path}")
@@ -28,19 +43,27 @@ def check_firmware(path):
     if "with_bootloader" in name:
         raise FlashError("That is the 'with_bootloader' image, which is only for USB flashing. "
                          "Use the plain '<sketch>.ino.bin' file from the same folder.")
-    if name.endswith((".gz", ".signed")) or not name.endswith(".bin"):
-        raise FlashError("Expected a plain .bin file (Arduino IDE: Sketch > Export Compiled Binary).")
+    if name.endswith(".gz") or not name.endswith((".bin.signed", ".signed")):
+        raise FlashError("Expected a signed firmware file (<sketch>.ino.bin.signed, made with signing.py: see docs/05). "
+                         "Controllers refuse unsigned firmware.")
     size = p.stat().st_size
-    if size < MIN_FIRMWARE_BYTES:
-        raise FlashError(f"{size} bytes is too small to be this firmware.")
-    if size > MAX_FIRMWARE_BYTES:
-        raise FlashError(f"{size} bytes is too big for network updates "
+    with p.open("rb") as f:
+        first = f.read(1)
+        f.seek(max(0, size - 4))
+        tail = f.read(4)
+    sig = signature_length(tail)
+    if sig is None:
+        raise FlashError("This file does not end with a signature. Sign the .bin first (docs/05, 'Sign and flash').")
+    image = size - sig
+    if image < MIN_FIRMWARE_BYTES:
+        raise FlashError(f"{image} bytes is too small to be this firmware.")
+    if image > MAX_FIRMWARE_BYTES:
+        raise FlashError(f"{image} bytes is too big for network updates "
                          f"(limit {MAX_FIRMWARE_BYTES}). Check the board's Flash Size setting: "
                          "it must be '4MB (FS:1MB OTA:~1019KB)'.")
-    with p.open("rb") as f:
-        if f.read(1) != b"\xe9":
-            raise FlashError("This does not look like an ESP8266 firmware image "
-                             "(it should start with byte 0xE9).")
+    if first != b"\xe9":
+        raise FlashError("This does not look like an ESP8266 firmware image "
+                         "(it should start with byte 0xE9).")
     return size
 
 
@@ -65,7 +88,7 @@ def parse_status(text):
         if topic.endswith("/state"):
             try:
                 value = json.loads(payload)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(value, dict):
                 state = value
@@ -125,3 +148,71 @@ def masked(cmd):
         out.append("********" if hide else part)
         hide = part == "-a"
     return " ".join(out)
+
+
+# ------------------------------------------------------------ one-time update window
+OTA_WINDOW_SEC = 300
+OTA_REFUSALS = {
+    "no_time": "The controller's clock is not set yet. Wait a minute and try again.",
+    "expired": "The command reached the controller too late. Try again.",
+    "valve_on": "The valve is open. Stop the watering first, then flash.",
+    "bad": "The controller refused to open an update window (is its sign_key.h readable?).",
+}
+
+
+def new_ota_password():
+    """A fresh one-time password for one update. It is never stored."""
+    return secrets.token_hex(16)
+
+
+def open_ota_window(dev, host, port, user, password, ota_password, window_sec=OTA_WINDOW_SEC, wait_sec=15):
+    """Ask the controller (over the encrypted MQTT link, through the broker) to accept a network
+    update for the next few minutes using this one-time password. Raises FlashError if it
+    does not agree."""
+    import threading
+    import paho.mqtt.client as mqtt
+
+    cid = secrets.token_hex(4)
+    answer, done, problem = {}, threading.Event(), []
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"noyyal-cli-ota-{os.getpid()}")
+    client.username_pw_set(user, password)
+
+    def on_connect(cl, userdata, flags, reason_code, properties=None):
+        if reason_code.is_failure:
+            problem.append(str(reason_code))
+            done.set()
+        else:
+            cl.subscribe(f"garden/{dev}/ack", 1)
+
+    def on_subscribe(cl, userdata, mid, reason_codes, properties=None):
+        payload = {"cmd": "ota", "id": cid, "exp": int(time.time()) + 30,
+                   "pw": ota_password, "win": int(window_sec)}
+        cl.publish(f"garden/{dev}/cmd", json.dumps(payload, separators=(",", ":")), qos=1, retain=False)
+
+    def on_message(cl, userdata, msg):
+        try:
+            value = json.loads(msg.payload)
+        except (ValueError, RecursionError):
+            return
+        if isinstance(value, dict) and value.get("id") == cid:
+            answer.update(value)
+            done.set()
+
+    client.on_connect, client.on_subscribe, client.on_message = on_connect, on_subscribe, on_message
+    try:
+        client.connect(host, int(port), keepalive=15)
+    except OSError as e:
+        raise FlashError(f"Cannot reach the broker at {host}:{port} ({e}).")
+    client.loop_start()
+    try:
+        done.wait(wait_sec)
+    finally:
+        client.loop_stop()
+        client.disconnect()
+    if problem:
+        raise FlashError(f"The broker refused the backend login ({problem[0]}).")
+    if not answer:
+        raise FlashError("The controller did not answer. It may be offline, or it runs firmware older than 1.0.2 "
+                         "(flash that over USB once, docs/06).")
+    if answer.get("ok") is not True:
+        raise FlashError(OTA_REFUSALS.get(answer.get("reason"), "The controller refused to open an update window."))

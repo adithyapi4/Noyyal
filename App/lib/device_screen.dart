@@ -96,12 +96,20 @@ class _DeviceScreenState extends State<DeviceScreen> {
   }
 
   Future<void> _saveConfig(
-      {String? name, int? maxRunSec, bool? catchUp, List<Schedule>? schedules}) async {
+      {String? name,
+      int? maxRunSec,
+      int? maxDailySec,
+      bool? catchUp,
+      List<Schedule>? schedules}) async {
     setState(() => _busy = true);
     try {
       final d = await Api.instance
           .saveConfig(_d.id,
-              name: name, maxRunSec: maxRunSec, catchUp: catchUp, schedules: schedules);
+              name: name,
+              maxRunSec: maxRunSec,
+              maxDailySec: maxDailySec,
+              catchUp: catchUp,
+              schedules: schedules);
       if (mounted) {
         setState(() {
           _d = d;
@@ -152,6 +160,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
   Future<void> _editSettings() async {
     final name = TextEditingController(text: _d.name);
     final maxMin = TextEditingController(text: fmtMinutes(_d.config.maxRunSec));
+    final maxDayH = TextEditingController(text: fmtHours(_d.config.maxDailySec));
     var catchUp = _d.config.catchUp;
     final ok = await showDialog<bool>(
       context: context,
@@ -173,6 +182,17 @@ class _DeviceScreenState extends State<DeviceScreen> {
                 labelText: 'Maximum water time (minutes)',
                 helperText: 'No run, manual or scheduled, can be longer than this.',
                 helperMaxLines: 2,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: maxDayH,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Maximum water per day (hours)',
+                helperText: 'The most the valve may be open in total in any 24 hours. '
+                    'The controller counts it itself, whatever the clock says.',
+                helperMaxLines: 3,
               ),
             ),
             const SizedBox(height: 8),
@@ -198,14 +218,20 @@ class _DeviceScreenState extends State<DeviceScreen> {
     // out and disposing them now would crash it. They are garbage-collected with this call.)
     final newName = name.text.trim();
     final minutes = double.tryParse(maxMin.text.trim().replaceAll(',', '.'));
+    final hours = double.tryParse(maxDayH.text.trim().replaceAll(',', '.'));
     if (ok != true) return;
     if (minutes == null) {
       _snack('Enter the maximum water time as a number of minutes');
       return;
     }
+    if (hours == null) {
+      _snack('Enter the maximum water per day as a number of hours');
+      return;
+    }
     await _saveConfig(
       name: newName.isEmpty ? null : newName,
       maxRunSec: (minutes * 60).round(),
+      maxDailySec: (hours * 3600).round(),
       catchUp: catchUp,
     );
   }
@@ -405,6 +431,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final s = _d.status;
     final parts = <String>[
       'Maximum water time ${fmtLength(_d.config.maxRunSec)}',
+      'Per day ${fmtLength(_d.config.maxDailySec)}'
+          '${s.dailyLeftSec != null ? ' (${fmtLength(s.dailyLeftSec!)} left)' : ''}',
       if (s.rssi != null) 'Signal ${s.rssi} dBm',
       if (s.fw != null) 'Firmware ${s.fw}',
     ];

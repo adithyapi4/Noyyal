@@ -13,7 +13,9 @@ Everything secret in Noyyal, in one place: what it is, how to create it, where i
 | **Broker TLS key** `garden.key` | **Yes** | `sudo garden-make-cert` | `/etc/mosquitto/certs/garden.key` | **New key and re-flash every controller** | **Yes** |
 | Broker public key `server_key.h` | No | Printed by `garden-make-cert` | Firmware folder, inside every controller | Print again from the server | Keep with the firmware |
 | Setup Wi-Fi password `SETUP_AP_PASSWORD` | Yes | You choose it (`openssl rand -hex 8`) | Firmware (`garden_valve.ino`) | Flash over USB with a new one | Keep in your notes |
-| OTA password | Yes | `openssl rand -hex 16` | Firmware (`OTA_PASSWORD`) and `backend.env` | Flash over USB with a new one | Keep in your notes |
+| **Firmware signing key** `private.key` | **Yes** | `openssl genrsa` (docs/05) | Your PC only | **New pair and re-flash every controller over USB** | **Yes, two places** |
+| Firmware signing public key `sign_key.h` | No | `openssl rsa -pubout` | Firmware folder, inside every controller | Derive it again from `private.key` | Keep with the firmware |
+| OTA password | none | Not stored: the backend makes a one-time password for every update | nowhere | n/a | n/a |
 | Firebase service-account key | **Yes** | Firebase console | `/etc/garden/fcm-service-account.json` | Generate a new one | See "Firebase" below |
 | Firebase app values (4) | No | `google-services.json` | `App/lib/firebase_config.dart` | Re-read from the Firebase console | With the app code |
 | Android signing keystore `.jks` + passwords | **Yes** | `keytool` (docs/02) | Your PC | You can no longer update the installed app | **Yes, two places** |
@@ -78,22 +80,30 @@ sudo chown root:mosquitto /etc/mosquitto/certs/garden.* && sudo chmod 640 /etc/m
 * **Check** that a controller's file matches the server: `sudo openssl ec -in /etc/mosquitto/certs/garden.key -pubout` must show
   the same lines as `server_key.h`.
 * **Replace** (`sudo garden-make-cert --renew`) only if the private key may have leaked. Afterwards every controller must be re-flashed with
-  the new `server_key.h` (docs/06, or OTA with `--ip`, docs/05), and `sudo systemctl restart mosquitto`.
+  the new `server_key.h` over USB (docs/06; network updates cannot reach a controller that cannot connect to the broker), and `sudo systemctl restart mosquitto`.
   Until a controller is re-flashed it cannot connect.
 
-## 5. OTA password
+## 5. Firmware signing key and network updates
+
+Network updates (docs/05) are protected by a signature, not by a shared password.
 
 ```bash
-openssl rand -hex 16
+openssl genrsa -out private.key 2048                              # SECRET: signs firmware. Your PC only.
+openssl rsa -in private.key -outform PEM -pubout -out public.key  # not secret: pasted into sign_key.h
 ```
 
-Put the same value in `OTA_PASSWORD` in the firmware and `GARDEN_OTA_PASSWORD` in `/etc/garden/backend.env`. All controllers share it.
-To change it, flash each controller over USB with the new value (OTA still works with the old one until then), then update `backend.env`.
+* **`private.key`**: never on the server, never in the sketch folder, never in git. Back it up encrypted in two places. Lost or leaked: make a new pair
+  and flash every controller over USB with the new `sign_key.h`.
+* **`sign_key.h`** (public): goes into every controller. Safe to keep in the project and your notes. To check that it belongs to your key,
+  `openssl rsa -in private.key -pubout` must print the same lines.
+* There is **no OTA password** to keep: for every update `noyyal-admin flash` makes a one-time password, sends it to the controller over the
+  encrypted MQTT link, uses it once and forgets it.
 
 ### Setup Wi-Fi password
 
 `SETUP_AP_PASSWORD` protects the controller's own setup network (`GardenValve-Setup`). Anyone who joins it can reconfigure the controller, so
-treat it like the OTA password. It sits in the firmware, so keep the edited `.ino` out of git and out of anything you share (docs/07 section 8).
+treat it like a password to the controller. It sits in the firmware, so keep the edited `.ino` out of git and out of anything you share (section 8).
+To change it, flash the controller over USB with the new value.
 
 ## 6. Firebase (notifications): which JSON files to keep
 
@@ -134,6 +144,6 @@ a password manager plus an encrypted USB stick). It is not needed on the server.
 
 ## 8. What never to share or commit
 
-`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, your edited `garden_valve.ino` (it holds `OTA_PASSWORD` and `SETUP_AP_PASSWORD`), any database backup
+`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, `private.key` (firmware signing), your edited `garden_valve.ino` (it holds `SETUP_AP_PASSWORD`), any database backup
 (it contains password hashes and the activity log). If you put the project in git, add these to `.gitignore`:
-`key.properties`, `*.jks`, `*.env`, `*service-account*.json`, `garden.key`.
+`key.properties`, `*.jks`, `*.env`, `*service-account*.json`, `garden.key`, `private.key`.

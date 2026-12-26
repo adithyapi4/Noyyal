@@ -97,7 +97,9 @@ class FcmSender:
         if status == 401:
             with self._lock:
                 self._access = None    # force a fresh sign-in next time
-        if status == 404 or "UNREGISTERED" in text:
+        # Only "this phone's token is dead" removes a token. A bare 404 can also mean a wrong
+        # project ID, which must never wipe everyone's tokens.
+        if "UNREGISTERED" in text:
             return "invalid"
         log.warning("Push notification rejected: HTTP %s %s", status, text[:200])
         return "error"
@@ -112,9 +114,10 @@ class Notifier:
     """
 
     def __init__(self, sender, lookup, drop_token, actor_of=lambda dev, ev: None,
-                 tracker=None, tick_sec=5, on_event=None):
+                 tracker=None, tick_sec=5, on_event=None, allow_event=None):
         self.sender, self.lookup, self.drop_token, self.actor_of = sender, lookup, drop_token, actor_of
         self.on_event = on_event      # called for every watering start/stop, push set up or not
+        self.allow_event = allow_event  # allow_event(system_id) -> False drops the event (rate limit)
         self.tracker = tracker or logic.WateringTracker()
         self.tick_sec = tick_sec
         self._q = queue.Queue(maxsize=200)
@@ -177,6 +180,9 @@ class Notifier:
             events += self.tracker.tick()
             for ev in events:
                 try:
+                    if self.allow_event and not self.allow_event(ev["dev"]):
+                        log.warning("Too many watering events from %s: dropped one", ev["dev"])
+                        continue
                     if self.on_event:
                         self.on_event(ev)
                     if self.enabled:

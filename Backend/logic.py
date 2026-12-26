@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -20,6 +21,9 @@ DEFAULT_MAX_RUN_SEC = 900        # default "maximum water time" for a new system
 DEFAULT_TZ_MIN = 330             # UTC+5:30
 MAX_SCHEDULES = 3
 MIN_PASSWORD_LEN = 10
+DEFAULT_MAX_DAILY_SEC = 3 * 3600  # default "maximum water per 24 hours" for a new system
+MIN_MAX_DAILY_SEC = 60
+MAX_MAX_DAILY_SEC = 24 * 3600
 
 ACK_TIMEOUT_SEC = 20             # no acknowledgement after this long = "no answer"
 CMD_TTL_SEC = 30                 # a command must reach the controller within this time
@@ -98,11 +102,12 @@ def _int(value, name, lo, hi):
     return value
 
 
-def validate_config(max_run_sec, tz_min, schedules):
+def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DAILY_SEC):
     """Validate a full device config. Returns cleaned values or raises ValueError
     with a message that is safe to show to the user."""
     max_run = _int(max_run_sec, "Maximum water time (s)", MIN_MAX_RUN_SEC, HARD_CEILING_SEC)
     tz = _int(tz_min, "Timezone offset (min)", -720, 840)
+    max_daily = _int(max_daily_sec, "Maximum water per 24 hours (s)", MIN_MAX_DAILY_SEC, MAX_MAX_DAILY_SEC)
     if not isinstance(schedules, list) or len(schedules) > MAX_SCHEDULES:
         raise ValueError(f"At most {MAX_SCHEDULES} schedules are allowed")
 
@@ -124,12 +129,19 @@ def validate_config(max_run_sec, tz_min, schedules):
             raise ValueError(f"{label}: duration {dur} s is more than the "
                              f"maximum water time ({max_run} s)")
         clean.append({"en": en, "days": days, "h": hour, "m": minute, "dur": dur})
-    return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean}
+    for wday, dayname in enumerate(("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
+                                    "Friday", "Saturday")):
+        total = sum(c["dur"] for c in clean if c["en"] and c["days"] & (1 << wday))
+        if total > max_daily:
+            raise ValueError(f"The schedules add up to {total} s on {dayname}, more than the "
+                             f"maximum water per 24 hours ({max_daily} s)")
+    return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean, "max_daily_sec": max_daily}
 
 
-def device_config_payload(ver, max_run_sec, tz_min, schedules, catch_up=False):
+def device_config_payload(ver, max_run_sec, tz_min, schedules, catch_up=False,
+                          max_daily_sec=DEFAULT_MAX_DAILY_SEC):
     """The retained message a controller reads from garden/<id>/config."""
-    return {"ver": ver, "maxRunSec": max_run_sec, "tzMin": tz_min,
+    return {"ver": ver, "maxRunSec": max_run_sec, "maxDailySec": max_daily_sec, "tzMin": tz_min,
             "catchUp": bool(catch_up), "schedules": schedules}
 
 
@@ -146,6 +158,7 @@ def build_status(state, online, reported_at, cfg_ver, now):
         "rssi": None,
         "fw": None,
         "time_ok": None,
+        "daily_left_sec": None,
         "reported_at": None,
     }
     if not state:
@@ -167,6 +180,7 @@ def build_status(state, online, reported_at, cfg_ver, now):
         rssi=state.get("rssi"),
         fw=state.get("fw"),
         time_ok=state.get("timeOk"),
+        daily_left_sec=state.get("dailyLeftSec"),
         reported_at=reported_at,
     )
     return out
@@ -195,6 +209,7 @@ def sanitize_state(raw):
     specs = {                                   # key: (kind, a, b)
         "remainingSec": ("num", 0, HARD_CEILING_SEC),
         "maxRunSec": ("num", 0, HARD_CEILING_SEC),
+        "dailyLeftSec": ("num", 0, MAX_MAX_DAILY_SEC),
         "cfgVer": ("num", 0, 2 ** 32),
         "rssi": ("num", -150, 0),
         "uptime": ("num", 0, 2 ** 40),
@@ -226,7 +241,7 @@ def sanitize_ack(raw):
     if not isinstance(raw, dict):
         return None
     cid, cmd, ok = raw.get("id"), raw.get("cmd"), raw.get("ok")
-    if not (isinstance(cid, str) and COMMAND_ID_RE.match(cid)) or cmd not in ("on", "off") \
+    if not (isinstance(cid, str) and COMMAND_ID_RE.match(cid)) or cmd not in ("on", "off", "ota") \
             or not isinstance(ok, bool):
         return None
     reason = raw.get("reason", "")
@@ -240,7 +255,18 @@ REJECT_TEXT = {
     "no_time": "The controller's clock is not set yet, so it refused to start. Try again in a minute.",
     "already_on": "The controller says it is already watering.",
     "bad": "The controller could not understand the command.",
+    "daily_limit": "The daily water limit (counted over the last 24 hours) is used up, so the controller did not start.",
+    "valve_on": "The valve is open, so the controller did not open its update window.",
 }
+
+
+def parse_json(text):
+    """json.loads that returns None for anything unusable, including text nested so deeply
+    that the parser itself gives up (RecursionError is not a ValueError)."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
 
 
 def command_view(entry, now):
@@ -335,63 +361,151 @@ def audit_line(row, now):
 
 # ----------------------------------------------------------- login throttle
 class LoginThrottle:
-    """After max_fails wrong passwords for a user, lock that user for lock_sec."""
+    """After max_fails wrong passwords for a name, lock that name for lock_sec.
+
+    Thread safe. Use begin() BEFORE the slow password check (it counts the attempt, so parallel
+    requests cannot all get a free check), fail() after a wrong password and success() after a
+    right one (which forgets the name)."""
 
     def __init__(self, max_fails=5, window_sec=900, lock_sec=900, max_keys=5000):
         self.max_fails, self.window_sec, self.lock_sec = max_fails, window_sec, lock_sec
         self.max_keys = max_keys
-        self._d = {}   # key -> [fail_count, first_fail_time, locked_until]
+        self._d = {}   # key -> [attempt_count, first_attempt_time, locked_until]
+        self._lock = threading.Lock()
 
     def blocked(self, key, now=None):
         now = time.time() if now is None else now
-        entry = self._d.get(key)
-        if not entry:
+        with self._lock:
+            entry = self._d.get(key)
+            return max(0, int(entry[2] - now)) if entry else 0
+
+    def begin(self, key, now=None):
+        """Counts one attempt. Returns 0 when the attempt may be checked, else the seconds left."""
+        now = time.time() if now is None else now
+        with self._lock:
+            entry = self._d.get(key)
+            if entry and entry[2] > now:
+                return max(1, int(entry[2] - now))
+            if not entry or now - entry[1] > self.window_sec:
+                entry = [0, now, 0]
+            if entry[0] >= self.max_fails:          # this many checks are already counted: lock
+                entry[0], entry[1], entry[2] = 0, now, now + self.lock_sec
+                self._d[key] = entry
+                return self.lock_sec
+            entry[0] += 1
+            self._d[key] = entry
+            if len(self._d) > self.max_keys:        # bound memory (names can be made up by anyone)
+                for k in [k for k, e in self._d.items() if e[2] <= now and now - e[1] > self.window_sec]:
+                    del self._d[k]
+                if len(self._d) > self.max_keys:
+                    for k in sorted(self._d, key=lambda k: self._d[k][1])[: len(self._d) - self.max_keys]:
+                        del self._d[k]
             return 0
-        return max(0, int(entry[2] - now))
 
     def fail(self, key, now=None):
+        """The password was wrong. Locks the name when this was the last attempt it gets."""
         now = time.time() if now is None else now
-        entry = self._d.get(key)
-        if not entry or now - entry[1] > self.window_sec:
-            entry = [0, now, 0]
-        entry[0] += 1
-        if entry[0] >= self.max_fails:
-            entry[2] = now + self.lock_sec
-            entry[0] = 0
-            entry[1] = now
-        self._d[key] = entry
-        if len(self._d) > self.max_keys:          # bound memory (names can be made up by anyone)
-            for k in [k for k, e in self._d.items() if e[2] <= now and now - e[1] > self.window_sec]:
-                del self._d[k]
-            if len(self._d) > self.max_keys:      # still too many: forget the stalest
-                for k in sorted(self._d, key=lambda k: self._d[k][1])[: len(self._d) - self.max_keys]:
-                    del self._d[k]
+        with self._lock:
+            entry = self._d.get(key)
+            if entry and entry[0] >= self.max_fails:
+                entry[0], entry[1], entry[2] = 0, now, now + self.lock_sec
 
     def success(self, key):
-        self._d.pop(key, None)
+        with self._lock:
+            self._d.pop(key, None)
 
 
 class FailCounter:
-    """Counts failures per key inside a rolling window. record() returns True when the
-    key reaches max_fails inside the window (and then forgets the key)."""
+    """Counts attempts per key inside a rolling window (thread safe).
+
+    reserve() counts an attempt BEFORE it is checked and says whether it may go ahead; refund()
+    takes it back after a success; is_full() says whether the key has used up its attempts.
+    record() counts a failure directly and returns True when the key reaches max_fails."""
 
     def __init__(self, max_fails=5, window_sec=86400, max_keys=10000):
         self.max_fails, self.window_sec, self.max_keys = max_fails, window_sec, max_keys
-        self._d = {}   # key -> list of failure times
+        self._d = {}   # key -> list of attempt times
+        self._lock = threading.Lock()
 
-    def record(self, key, now=None):
-        now = time.time() if now is None else now
-        recent = [t for t in self._d.get(key, []) if now - t < self.window_sec]
-        recent.append(now)
-        if len(recent) >= self.max_fails:
-            self._d.pop(key, None)
-            return True
-        self._d[key] = recent
+    def _recent(self, key, now):
+        return [t for t in self._d.get(key, []) if now - t < self.window_sec]
+
+    def _bound(self):
         if len(self._d) > self.max_keys:          # bound memory: forget the stalest keys
             stale = sorted(self._d, key=lambda k: self._d[k][-1])
             for k in stale[: len(self._d) - self.max_keys]:
                 del self._d[k]
-        return False
+
+    def reserve(self, key, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            recent = self._recent(key, now)
+            if len(recent) >= self.max_fails:
+                self._d[key] = recent
+                return False
+            recent.append(now)
+            self._d[key] = recent
+            self._bound()
+            return True
+
+    def refund(self, key, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            recent = self._recent(key, now)
+            if recent:
+                recent.pop()
+            if recent:
+                self._d[key] = recent
+            else:
+                self._d.pop(key, None)
+
+    def is_full(self, key, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            return len(self._recent(key, now)) >= self.max_fails
+
+    def forget(self, key):
+        with self._lock:
+            self._d.pop(key, None)
+
+    def record(self, key, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            recent = self._recent(key, now)
+            recent.append(now)
+            if len(recent) >= self.max_fails:
+                self._d.pop(key, None)
+                return True
+            self._d[key] = recent
+            self._bound()
+            return False
+
+
+class RateLimiter:
+    """At most max_events per key in any window_sec. allow() returns False once a key is over."""
+
+    def __init__(self, max_events=30, window_sec=3600, max_keys=2000):
+        self.max_events, self.window_sec, self.max_keys = max_events, window_sec, max_keys
+        self._d = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            recent = [t for t in self._d.get(key, []) if now - t < self.window_sec]
+            if len(recent) >= self.max_events:
+                self._d[key] = recent
+                return False
+            recent.append(now)
+            self._d[key] = recent
+            if len(self._d) > self.max_keys:
+                for k in sorted(self._d, key=lambda k: self._d[k][-1])[: len(self._d) - self.max_keys]:
+                    del self._d[k]
+            return True
+
+    def forget(self, key):
+        with self._lock:
+            self._d.pop(key, None)
 
 
 # ------------------------------------------------------- address keys
@@ -540,6 +654,7 @@ _STOP_TEXT = {
     "timeout": "Finished",
     "timer": "Finished",
     "manual_off": "Stopped manually",
+    "daily_limit": "Stopped: the daily water limit was reached",
     "boot": "Stopped: the controller restarted",
     "ota": "Stopped for a firmware update",
 }

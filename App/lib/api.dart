@@ -253,12 +253,17 @@ class Api {
     await _storeTokens(data as Map<String, dynamic>);
   }
 
-  /// Send only what changes. Name and maxRunSec are admin-only on the server.
+  /// Send only what changes. Name, maxRunSec, maxDailySec and catchUp are admin-only on the server.
   Future<Device> saveConfig(String id,
-      {String? name, int? maxRunSec, bool? catchUp, List<Schedule>? schedules}) async {
+      {String? name,
+      int? maxRunSec,
+      int? maxDailySec,
+      bool? catchUp,
+      List<Schedule>? schedules}) async {
     final body = <String, dynamic>{
       if (name != null) 'name': name,
       if (maxRunSec != null) 'max_run_sec': maxRunSec,
+      if (maxDailySec != null) 'max_daily_sec': maxDailySec,
       if (catchUp != null) 'catch_up': catchUp,
       if (schedules != null) 'schedules': schedules.map((s) => s.toJson()).toList(),
     };

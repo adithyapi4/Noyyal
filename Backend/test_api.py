@@ -147,6 +147,39 @@ class ApiTests(unittest.TestCase):
         odd = TestClient(appmod.app, client=("garbage", 1))                       # a peer that is not an address, no header
         self.assertIsNone(odd.get("/api/ip", headers=tok).json()["ip"])
 
+    def test_a_password_reset_during_sign_in_leaves_no_session(self):
+        real = appmod.check_password
+
+        def reset_while_checking(pw, h):
+            ok = real(pw, h)
+            with db.connect() as con:                     # the admin resets the password right now
+                con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE username='alice'",
+                            (logic.hash_password(PW),))
+            return ok
+        with mock.patch.object(appmod, "check_password", reset_while_checking):
+            r = self.login("alice")
+        self.assertEqual(r.status_code, 401)
+        with db.connect() as con:
+            n = con.execute("SELECT COUNT(*) FROM refresh_tokens").fetchone()[0]
+        self.assertEqual(n, 0)
+
+    def test_a_reset_during_a_password_change_wins(self):
+        r = self.login("alice")
+        h = {"Authorization": "Bearer " + r.json()["access_token"]}
+        real = appmod.check_password_counted
+
+        def reset_while_checking(*a, **k):
+            ok = real(*a, **k)
+            with db.connect() as con:
+                con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE username='alice'",
+                            (logic.hash_password(PW),))
+            return ok
+        with mock.patch.object(appmod, "check_password_counted", reset_while_checking):
+            r = self.c.post("/api/me/password", headers=h,
+                            json={"old_password": PW, "new_password": "A-brand-new-pass-7731"})
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(self.login("alice", "A-brand-new-pass-7731").status_code, 401)
+
     def test_old_access_token_dies_after_password_change(self):
         h, tokens = self.auth("alice")
         self.assertEqual(self.c.get("/api/me", headers=h).status_code, 200)

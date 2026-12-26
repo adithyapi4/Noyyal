@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.50
+**Backend, app, documentation and one firmware change that is not yet tried** (from the review of 1.0.49).
+* **A sign-in can no longer outlive a password reset.** The password check is slow; a reset that landed while it ran still got the old password a session (carrying the new token version, so the reset did not end it). The session is now issued only if the stored password is still the one that was verified (checked inside the same write transaction), otherwise "This password was changed just now. Sign in again" (401). The password-hash upgrade at sign-in and the password change (`/api/me/password`) are conditional on the same check, so neither can overwrite a reset (a change that loses answers 409). A refresh now takes the write lock before it reads its token, so a reset cannot slip in between reading the token and issuing the new one.
+* **App: a refresh racing a sign-out or a password change no longer signs you out by mistake, or writes old tokens back.** The answer (success or 401) is applied only if the stored token is still the one the request was made with.
+* **App: signing out also drops the phone's notification registration with Google (`deleteToken`)**, which works offline, so a sign-out without a connection no longer leaves notifications going to that phone.
+* **Firmware (not compiled, not tried on a controller):** a network update that is not a firmware image (a filesystem upload) is refused in `onStart`, before anything is written. In core 3.1.2 a filesystem upload is written in place and the signature is only checked at the end, so a refused unsigned image had already overwritten `settings.json` and `config.json`. Check it with the controller at hand (docs/08); the version number is raised in step with the rest, but leave the controllers as they are until then.
+* **OTA commands expire after 60 s** like Start commands (`flash.py` used 30 s): a controller clock 30 to 60 s ahead could start watering but refuse an update with `expired`. A test keeps the two numbers equal.
+* **A schedule must run at least 10 s**, like a manual Start (a 1 to 9 s schedule only clicked the relay). A stored shorter schedule is reported by name the next time settings are saved.
+* **Docs:** the 30 s expiry wording is now 60 s (docs/03, backend and firmware comments); known limits describe a schedule skipped while a manual run is open (it is logged only on the controller's serial monitor); the update note for this version.
+* Looked at and left alone: `-DATOMIC_FS_UPDATE` (it changes how the whole update path writes, and nothing here can compile or test it).
+
 ## 1.0.49
 **Backend and documentation** (from the review of 1.0.48). App and firmware: version number only.
 * **A Stop can no longer be swallowed by the 1-second coalescing.** A Stop within a second of the previous one got the old command's id back and was not sent. If a schedule opened the valve in that second, the second Stop was lost. Now two Stops are merged only while the valve is reported closed.

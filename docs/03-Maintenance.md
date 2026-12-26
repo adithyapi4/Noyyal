@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.49","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.50","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.49 to 1.0.50:** **backend, and an app rebuild** (a sign-in can no longer outlive a password reset; the app handles a refresh racing a sign-out; a signed-out phone drops its notification registration even when offline). The firmware change (a network update may carry only a firmware image) has **not been compiled or tried on a controller**: leave the controllers as they are until someone can check them (docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.50\Backend`. The health check should show `"version":"1.0.50"`.
 **Updating from 1.0.48 to 1.0.49:** **backend only** (the app and the firmware change only their version number). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.49\Backend`. The health check should show `"version":"1.0.49"`.
 **Updating from 1.0.47 to 1.0.48:** **backend, and an app rebuild** (the app shows a Start that was not needed as a neutral "Already watering"; an old app still shows the right text, in the error colour). The firmware changes only its version number. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.48\Backend`. The health check should show `"version":"1.0.48"`.
 **Updating from 1.0.46 to 1.0.47:** **backend only** (the firmware and the app only change their version number; there is nothing to flash or rebuild). Same steps as the next section below ("Updating from 1.0.45 to 1.0.46"), with the folder `Noyyal-1.0.47\Backend`. The health check should show `"version":"1.0.47"`.
@@ -668,7 +669,7 @@ spoofed time cannot give extra water. What it does at the limit:
 ## Time
 
 Schedules need the **controller's** clock, which it gets from internet time servers at power-on. The server's clock matters
-for command expiry (30 s): keep it synchronised: `timedatectl` should say `System clock synchronized: yes`.
+for command expiry (60 s): keep it synchronised: `timedatectl` should say `System clock synchronized: yes`.
 
 ### Clock without internet (optional)
 After a power cut the router often comes back before the internet does, and a controller with no clock runs no schedules. You can let
@@ -709,6 +710,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 
 **Watering safety**
 * **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.
+* **A schedule that starts while a manual run is open is skipped,** with no notification and no activity-log line (the controller only prints it on its serial monitor). The manual run keeps its own time limit; the skipped schedule runs again at its next day. A schedule is also not made up afterwards (catch-up covers a controller that was off, not one that was busy).
 * **A run is always bounded on the controller**, but a hardware fault (a stuck relay, a relay module that chatters) is not something firmware can fix. With `RELAY_FLOAT_OFF 1` (the example config uses `0`) the relay input is left floating while the valve is "off", which is the riskiest wiring: if you use it, treat the independent cutoff as required, not optional. The proper transistor or MOSFET stage is in docs/06, and an independent timer in the water line is described under "Independent cutoff" below. Check your own `device_config.h`.
 * **"Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller loses power before the window ends, catch-up waters again for the time left, within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. Not fixed because the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
 * **With catch-up off, a schedule is skipped** if the clock only becomes valid inside its own minute (for example power returns at 06:00:05). The minute counts as handled so that a crash and quick restart cannot start the same run twice.
@@ -766,7 +768,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 | "Too many attempts. Try again in N seconds" | That account is locked for 15 minutes after 5 wrong passwords; wait or `noyyal-admin set-password`. If it is the per-name brake (new phone or network, "Many failed sign-ins for the name" in Activity), wait about 15 minutes or `sudo systemctl restart garden-backend` |
 | Serial monitor: `TLS error 27: Invalid signature` | Only on controllers flashed with 1.0.19 or older on core 3.1.2: the key's point was read without its leading `04`, so every handshake failed at once (70 ms). Flash 1.0.20 or later. Telling sign: the failure takes about 70 ms; a real signature check takes about a second. |
 | System shows Offline | Controller power/Wi-Fi; its serial monitor shows why (docs/06). TLS problem if `server_key.h` does not match the broker's key (`sudo garden-make-cert` reprints it). Wrong ID/password: rotate in the app and re-enter on the controller |
-| Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than 30 s (the answer `expired` or `bad`: check `timedatectl` on the server and `time_ok` in the app) |
+| Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than about 60 s (the answer `expired` or `bad`: check `timedatectl` on the server and `time_ok` in the app) |
 | Start refused "clock is not set yet" | The controller has no internet time yet; wait a minute |
 | Start refused "daily water limit ... used up" | The system already watered its maximum in the last 24 hours (see "Daily water limit"). Wait, or an admin raises the limit; a power cut also resets it |
 | Setup page `GardenValve-Setup` shows after every power cut | The router takes longer than `WIFI_CONNECT_TIMEOUT_SEC` (default 240 s) to start: raise it in the sketch and flash again (docs/06) |

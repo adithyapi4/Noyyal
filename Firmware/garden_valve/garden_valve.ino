@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.49"
+#define FW_VERSION "1.0.50"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -592,7 +592,7 @@ void publishAck(const char* id, const char* cmd, bool ok, const char* reason) {
 
 // Replay protection: the last ids of Start / network-update commands. A command whose id was already
 // seen is ignored (no answer: the answer to the first copy was already sent), so a repeated message
-// cannot open the valve again after it was stopped. Kept in RAM; a command is valid for 30 s only.
+// cannot open the valve again after it was stopped. Kept in RAM; a command is valid for 60 s only.
 static const uint8_t SEEN_IDS = 16;
 static char seenIds[SEEN_IDS][17];
 static uint8_t seenNext = 0;
@@ -976,6 +976,14 @@ void setupOta() {
   if (otaKeyBroken) return;
   ArduinoOTA.setHostname(settings.devId);
   ArduinoOTA.onStart([]() {
+    // Only a firmware image may be sent this way. A filesystem upload would overwrite settings.json and
+    // config.json before the signature (checked at the end) could refuse it. NOT yet compiled or tried on a
+    // controller (1.0.50): see docs/08.
+    if (ArduinoOTA.getCommand() != U_FLASH) {
+      Serial.println("Network update refused: only firmware images are accepted");
+      ESP.restart();
+      return;
+    }
     // An update blocks the main loop, so the valve must be shut before it begins.
     if (valveOn) closeValve("ota");
     relayWrite(false);

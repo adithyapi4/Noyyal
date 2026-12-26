@@ -78,6 +78,11 @@ class Push {
     try {
       await Api.instance.unregisterPushToken(token);
     } catch (_) {}
+    try {
+      // Works without a connection: this phone's registration with Google is dropped, so a notification
+      // sent later by the server has nowhere to go even if the call above could not get through.
+      await FirebaseMessaging.instance.deleteToken();
+    } catch (_) {}
     _token = null;
   }
 }

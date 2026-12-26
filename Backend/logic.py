@@ -241,7 +241,7 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
         days = _int(s.get("days"), f"{label} days", 0, 127)
         hour = _int(s.get("h"), f"{label} hour", 0, 23)
         minute = _int(s.get("m"), f"{label} minute", 0, 59)
-        dur = _int(s.get("dur"), f"{label} duration (s)", 1, HARD_CEILING_SEC)
+        dur = _int(s.get("dur"), f"{label} duration (s)", MIN_MAX_RUN_SEC, HARD_CEILING_SEC)
         every = _int(s.get("every", 0), f"{label} repeat interval (days)", 0, MAX_EVERY)
         if every == 1:
             raise ValueError(f"{label}: 'every 1 day' is the same as every day: pick all the days instead")

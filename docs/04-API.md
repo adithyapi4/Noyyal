@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.49)
+# 4. API reference (Noyyal 1.0.50)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.49", "time_ok": true, "reported_at": 1790000000.5,
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.50", "time_ok": true, "reported_at": 1790000000.5,
     "relay_ops": 14, "reset_reason": "power_on"
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
@@ -96,7 +96,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 system's `max_run_sec` (default duration when omitted: 600 s, or the maximum if that is lower). `off` is always accepted.
 A 200 means "sent", not "done": watch `command.status`. If the controller's daily limit is used up it answers `rejected` (reason `daily_limit`).
 
-**Config rules.** `max_run_sec` 10 to 7200 (2 h; default 900); `max_daily_sec` 60 to 21600 (6 h; default 10800 = 3 h); at most 3 schedules;
+**Config rules.** `max_run_sec` 10 to 7200 (2 h; default 900); `max_daily_sec` 60 to 21600 (6 h; default 10800 = 3 h); at most 3 schedules, each with `dur` from 10 s (the same minimum as a manual Start) up to `max_run_sec`;
 enabled schedules must not overlap, and for every run: its own length plus the runs that ended in the 24 hours before its start (across midnight and the end of the week) must add up to no more than `max_daily_sec`. This is what the controller does, so a refused plan is one it would have cut short; each `{"en","days","h","m","dur"}` with `dur` at most
 `max_run_sec`; an enabled schedule needs at least one day; `tz_min` -720 to 840 (India = 330). A `schedules` list replaces
 the whole list. Enabled schedules must not overlap (same start, or one still running when the next starts, also across midnight and the
@@ -128,7 +128,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin (`limit` 1 to 500; `before` 0 or more; other values: 422) | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.49","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.50","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

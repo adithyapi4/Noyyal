@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.49"
+VERSION = "1.0.50"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -487,7 +487,7 @@ class Bridge:
             return True
         if info.rc == mqtt.MQTT_ERR_NO_CONN:
             # The link dropped between the check above and the publish. paho keeps a QoS 1 message and sends it
-            # after reconnecting, so it may still reach the controller (within its 30 s expiry). Not "failed":
+            # after reconnecting, so it may still reach the controller (within its 60 s expiry). Not "failed":
             # the app then shows the real outcome (confirmed, or no answer).
             log.warning("Command for %s queued while the broker link dropped", dev)
             return "queued"
@@ -864,7 +864,7 @@ class ScheduleIn(BaseModel):
     days: int = Field(ge=0, le=127)          # bit0 = Sunday ... bit6 = Saturday
     h: int = Field(ge=0, le=23)
     m: int = Field(ge=0, le=59)
-    dur: int = Field(ge=1, le=logic.HARD_CEILING_SEC)
+    dur: int = Field(ge=logic.MIN_MAX_RUN_SEC, le=logic.HARD_CEILING_SEC)
     # 0 = on the chosen weekdays; 2..30 = every N days, counted from the local day number "anchor"
     # (days since 1970-01-01 in the system's timezone) and then "days" is not used.
     every: int = Field(default=0, ge=0, le=logic.MAX_EVERY)
@@ -1042,18 +1042,29 @@ def login(body: LoginIn, request: Request):
     if row and ok:
         throttle.success(lock_key)
         ip_ok(ipk)
-        note_known_address(ip)
-        audit(key, "login", ip=ip)
-        if logic.needs_rehash(row["pw_hash"]):          # an older, weaker hash: replace it now
+        seen_hash = row["pw_hash"]            # the hash that was just verified: the session is issued only if it is still current
+        if logic.needs_rehash(seen_hash):               # an older, weaker hash: replace it now
             try:
+                new_hash = hash_password(body.password)
                 with db.connect() as con:
-                    con.execute("UPDATE users SET pw_hash=? WHERE id=?",
-                                (hash_password(body.password), row["id"]))
+                    # only if the password is still the one that was verified: a reset in between must win
+                    if con.execute("UPDATE users SET pw_hash=? WHERE id=? AND pw_hash=?",
+                                   (new_hash, row["id"], seen_hash)).rowcount == 1:
+                        seen_hash = new_hash
             except Exception:
                 log.exception("Could not upgrade a password hash")
         with db.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            # The password check is slow. If the password was reset or changed while it ran, the old password
+            # must not get a session that outlives that reset.
+            now_row = con.execute("SELECT pw_hash FROM users WHERE id=?", (row["id"],)).fetchone()
+            if not now_row or now_row["pw_hash"] != seen_hash:
+                raise HTTPException(401, "This password was changed just now. Sign in again")
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
-            return issue_tokens(con, row["id"])
+            tokens = issue_tokens(con, row["id"])
+        note_known_address(ip)
+        audit(key, "login", ip=ip)
+        return tokens
     # Wrong username or password (a made-up name is counted like a real one).
     shown_in_log = name_for_log(key, name_ok, bool(row))
     throttle.fail(lock_key)
@@ -1099,6 +1110,9 @@ def refresh(body: RefreshIn, request: Request):
     token_hash = _sha256(body.refresh_token)
     reused = None
     with db.connect() as con:
+        # One writer at a time from the first read: a password reset that deletes this user's tokens cannot
+        # slip in between reading the token and issuing the new one.
+        con.execute("BEGIN IMMEDIATE")
         now = time.time()
         row = con.execute("SELECT user_id, expires_at, family, rotated_at, session_start, retried "
                           "FROM refresh_tokens WHERE token_hash=?", (token_hash,)).fetchone()
@@ -1545,9 +1559,12 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
     if body.new_password == body.old_password:
         raise HTTPException(422, "The new password must be different from the current one")
     policy(body.new_password, user["username"])
+    new_hash = hash_password(body.new_password)
     with db.connect() as con:
-        con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",
-                    (hash_password(body.new_password), user["id"]))
+        # Only if the password is still the one that was just checked (an admin's reset in between must win).
+        if con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=? AND pw_hash=?",
+                       (new_hash, user["id"], row["pw_hash"])).rowcount != 1:
+            raise HTTPException(409, "Your password was changed in the meantime. Sign in again")
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others
         db.remove_all_push_tokens(con, user["id"])   # and cut off their notifications too (this phone registers again)
         tokens = issue_tokens(con, user["id"])      # this device stays signed in

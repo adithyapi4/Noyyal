@@ -120,10 +120,16 @@ class Api {
     try {
       final data = await _send('POST', '/api/refresh',
           body: {'refresh_token': token}, auth: false);
+      // A sign-out, a new sign-in or another refresh while the request was on its way replaced the tokens:
+      // this answer belongs to a session that is gone, so it must not be stored.
+      if (_refresh != token) return _refresh != null;
       await _storeTokens(data as Map<String, dynamic>);
       return true;
     } on ApiException catch (e) {
       if (e.status == 401) {
+        // The same check for a refusal: when the stored token is already a different one, this 401 was about
+        // an old token and the newer session is fine.
+        if (_refresh != token) return _refresh != null;
         await _clearSession(); // refresh token expired or revoked: sign in again
         return false;
       }

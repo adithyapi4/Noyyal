@@ -2101,5 +2101,42 @@ class Round36Tests(unittest.TestCase):
         self.assertNotIn("-P <the backend MQTT password>", self._read("..", "docs", "08-Test-Checklist.md"))
 
 
+class Round37Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_ota_expiry_equals_the_command_expiry(self):
+        import flash
+        self.assertEqual(flash.OTA_CMD_TTL_SEC, logic.CMD_TTL_SEC)
+
+    def test_a_schedule_must_run_at_least_as_long_as_a_manual_start(self):
+        sched = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 9}]
+        with self.assertRaises(ValueError):
+            logic.validate_config(900, 330, sched, 10800)
+        sched[0]["dur"] = logic.MIN_MAX_RUN_SEC
+        logic.validate_config(900, 330, sched, 10800)
+
+    def test_sign_in_and_password_change_are_guarded_against_a_reset(self):
+        src = self._read("app.py")
+        self.assertIn("now_row[\"pw_hash\"] != seen_hash", src)
+        self.assertIn("WHERE id=? AND pw_hash=?", src)
+        self.assertIn('con.execute("BEGIN IMMEDIATE")\n        now = time.time()', src)
+
+    def test_firmware_refuses_filesystem_uploads_and_the_app_guards_the_refresh(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("ArduinoOTA.getCommand() != U_FLASH", ino)
+        api = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("if (_refresh != token) return _refresh != null;", api)
+        self.assertIn("deleteToken()", self._read("..", "App", "lib", "push.dart"))
+
+    def test_the_old_thirty_second_wording_is_gone(self):
+        self.assertNotIn("for command expiry (30 s)", self._read("..", "docs", "03-Maintenance.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

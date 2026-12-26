@@ -18,6 +18,8 @@ MIN_FIRMWARE_BYTES = 50_000
 OTA_PORT = 8266                     # ESP8266 default (espota.py itself defaults to the ESP32's 3232)
 DEFAULT_ESPOTA = "/opt/garden-backend/tools/espota.py"
 
+OTA_CMD_TTL_SEC = 60     # the same as logic.CMD_TTL_SEC (a test checks it): clocks may differ by about a minute
+
 
 class FlashError(Exception):
     """A problem to show to the admin as plain text."""
@@ -241,7 +243,7 @@ def open_ota_window(dev, host, port, user, password, ota_password, window_sec=OT
             cl.subscribe(f"garden/{dev}/ack", 1)
 
     def on_subscribe(cl, userdata, mid, reason_codes, properties=None):
-        payload = {"cmd": "ota", "id": cid, "exp": int(time.time()) + 30,
+        payload = {"cmd": "ota", "id": cid, "exp": int(time.time()) + OTA_CMD_TTL_SEC,
                    "pw": ota_password, "win": int(window_sec)}
         cl.publish(f"garden/{dev}/cmd", json.dumps(payload, separators=(",", ":")), qos=1, retain=False)
 

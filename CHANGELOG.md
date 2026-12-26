@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.20
+**Firmware** (`garden_valve.ino`); the backend only has a new version number. Found on the first real controller.
+* **Fixed: "TLS error 27 (invalid signature)", the controller never connected.** With ESP8266 Arduino core 3.1.2, `BearSSL::PublicKey` hands an EC key to the TLS code as a 64-byte point **without its leading `04` marker**. That point is invalid, so every handshake failed after 70 ms although the key in `server_key.h` was exactly right (the broker, its key and the signature were all fine: a handshake without pinning worked, and so did one with the `04` put back). The firmware now puts the marker back, and refuses to connect if the key is still not a usable P-256 point. If a later core returns a correct point, nothing changes. Found with a diagnostic sketch; the repair was verified on the controller (connect in about 1.1 s).
+* A failed connection now prints the TLS error code and text to the serial monitor, not just `rc=-2`.
+* Not needed: any broker change. Remove the `OPENSSL_CONF` override and `openssl-p256.cnf` from troubleshooting if you added them (docs/03).
+
 ## 1.0.19
 **Firmware and backend** (`garden_valve.ino`, `logic.py`). Nothing is flashed yet, so flash this one.
 * **Lower safety ceilings, built in:** no single run may be longer than **2 hours** (was 4) and the maximum water per day can be set to at most **6 hours** (was 24). The defaults are unchanged (15 minutes per run, 3 hours per day). The firmware refuses anything above these, whatever the server sends, so one bad config message cannot undo the protection. The server has the same two numbers, and a test now compares the firmware's constants with the server's, so they cannot drift apart.

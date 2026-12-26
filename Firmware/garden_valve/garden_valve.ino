@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.19"
+#define FW_VERSION "1.0.20"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -506,6 +506,9 @@ void mqttConnect() {
     mqtt.subscribe(tCfg.c_str());
     publishState();
   } else {
+    char sslMsg[80] = "";
+    int sslErr = secureClient.getLastSSLError(sslMsg, sizeof(sslMsg));
+    if (sslErr) Serial.printf("TLS error %d: %s\n", sslErr, sslMsg);
     Serial.printf("MQTT connect failed, rc=%d\n", mqtt.state());
   }
 }
@@ -722,6 +725,26 @@ void setup() {
 
   // TLS, pinned: only a broker that owns the key in server_key.h is accepted (no CA, no clock needed).
   serverKey = new BearSSL::PublicKey(SERVER_PUBKEY);
+  // Repair for the ESP8266 core (seen with 3.1.2): it hands an EC key to the TLS code as a 64-byte point
+  // WITHOUT its leading 0x04 marker. Such a point is invalid, so every handshake failed at once with
+  // "TLS error 27, invalid signature" although the key itself was right. Put the marker back. (If a later
+  // core returns a correct 65-byte point, nothing is changed.)
+  if (serverKey->isEC()) {
+    br_ec_public_key* ec = const_cast<br_ec_public_key*>(serverKey->getEC());
+    if (ec->qlen == 64) {
+      uint8_t* q = (uint8_t*)malloc(65);
+      if (q) {
+        q[0] = 0x04;
+        memcpy(q + 1, ec->q, 64);
+        ec->q = q;
+        ec->qlen = 65;
+      }
+    }
+    if (ec->qlen != 65 || ec->q[0] != 0x04) {      // not a usable P-256 point: refuse to talk rather than fail oddly
+      delete serverKey;
+      serverKey = new BearSSL::PublicKey();         // an empty key: neither RSA nor EC
+    }
+  }
   if (serverKey->isRSA() || serverKey->isEC()) {
     secureClient.setKnownKey(serverKey, BR_KEYTYPE_SIGN);
     secureClient.setBufferSizes(1024, 512);   // small buffers: the ESP8266 has little RAM

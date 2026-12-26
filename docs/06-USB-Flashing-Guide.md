@@ -50,7 +50,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
   The sketch will not compile while it is empty. Use a long random value (for example `openssl rand -hex 8`) and keep it with your notes: you need it whenever you
   open the setup page. All controllers can share it.
 * `DEFAULT_MAX_DAILY_SEC`: the daily water limit the controller uses until the server sends one (default 3 hours). The admin changes the real one in the app.
-* `FW_VERSION`: shown in the app. Currently `"1.0.19"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.20"`.
 
 ## 4. Board settings (Tools menu)
 
@@ -65,7 +65,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.19`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.20`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 
@@ -104,6 +104,7 @@ checked from the very start, before the setup page exists).
 | `Set SETUP_AP_PASSWORD` while compiling | Step 3: the setup network needs a password of 8 to 63 characters |
 | Your phone cannot join `GardenValve-Setup` | The password is `SETUP_AP_PASSWORD` from the sketch you flashed. If you forgot it, flash again over USB with a new one |
 | `server_key.h: the key could not be read` | The file was pasted wrongly; run `sudo garden-make-cert` again and copy everything between the dashed lines |
+| `TLS error 27: Invalid signature ...` then `rc=-2` | The key was read wrongly on the chip (ESP8266 core 3.1.2 drops the leading `04` of the key point). Fixed from 1.0.20: flash 1.0.20 or later. If it still happens, see docs/03 "TLS error 27" |
 | `MQTT connect failed, rc=-2` | The connection or the TLS handshake failed: wrong LAN IP, port 8883 blocked, broker not running (`sudo ss -ltnp \| grep 8883`), or `server_key.h` does not match the broker's key (for example after `garden-make-cert --renew`; re-flash with the current file) |
 | rc=-4 / timeouts right after the Wi-Fi connects | Normal for a few seconds while TLS starts; the controller retries every 5 s |
 | `rc=4` or `rc=5` | Wrong System ID or password, or the system was deleted or its password rotated in the app. Open the setup page and re-enter them (no spaces) |

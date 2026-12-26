@@ -690,6 +690,17 @@ class FirmwareLimitsMatchBackend(unittest.TestCase):
         self.assertEqual(const("DEFAULT_MAX_RUN_SEC"), logic.DEFAULT_MAX_RUN_SEC)
 
 
+class FirmwareTlsRepairPresent(unittest.TestCase):
+    def test_the_key_point_repair_is_still_in_the_firmware(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve", "garden_valve.ino")
+        if not os.path.exists(path):
+            self.skipTest("the firmware folder is not here")
+        src = open(path).read()
+        for needle in ("ec->qlen == 64", "q[0] = 0x04", "ec->qlen = 65", "getLastSSLError"):
+            self.assertIn(needle, src)
+
+
 class ServiceUnitTests(unittest.TestCase):
     def test_service_unit_has_nothing_that_blocks_sudo(self):
         """These systemd options make "no new privileges" apply, and then sudo (the broker helper) fails."""

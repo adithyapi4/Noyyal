@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.31"
+VERSION = "1.0.32"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -1184,14 +1184,18 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
         raise HTTPException(429, "Too many requests. Wait a moment and try again")
     row = get_device(user, dev_id)
     if body.action == "on":
-        _, online, _ = bridge.snapshot(dev_id)
-        if online != "online":
+        # The same rule the app shows: online only while the last report is fresh (a retained "online" message
+        # outlives a controller that lost power or a broker that crashed).
+        state, online_msg, reported_at = bridge.snapshot(dev_id)
+        seen = logic.build_status(state, online_msg, reported_at, row["cfg_ver"], time.time())["online"]
+        if seen is None:
+            raise HTTPException(409, "Waiting for this system to report. Try again in a few seconds")
+        if seen is not True:
             raise HTTPException(409, "This system is offline")
         duration = body.duration_sec or min(DEFAULT_ON_SEC, row["max_run_sec"])
         if duration > row["max_run_sec"]:
             raise HTTPException(
                 422, f"Duration is more than the maximum water time ({row['max_run_sec']} s)")
-        state, _, reported_at = bridge.snapshot(dev_id)
         current = logic.build_status(state, None, reported_at, row["cfg_ver"], time.time())
         if current["valve"] == "on":
             raise HTTPException(409, "Already watering. Stop it first if you want to restart.")

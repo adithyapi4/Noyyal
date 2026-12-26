@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.32
+**Backend and firmware** (from the review of 1.0.31). The app's delete warning already told you about an offline controller, so the app is unchanged in behaviour.
+* **Start is refused for a controller that only looks online.** `valve()` still checked the raw broker flag, so a controller that had lost power or a crashed broker's retained "online" message let a Start through (it failed safe after 20 s, but it contradicted 1.0.31). It now uses the same rule as the app's status: online only while the last report is under 90 s old; "waiting" if nothing has been heard since the backend started.
+* **The controller rejects wrongly typed or out-of-range config fields** instead of keeping the old value and still reporting "applied". A string, a float or a negative number where an unsigned value belongs, an `h`, `m`, `days` or `dur` outside the server's own limits, or a non-boolean `en` or `catchUp` now keeps the old settings version (the app shows "not applied") and disables that schedule. A `ver` that is present but not a valid unsigned 32-bit number is ignored (it used to read as 0, which means "always accepted").
+* **The off level is written again once a second** while the valve is closed, when the output is driven (`RELAY_FLOAT_OFF 0`). It corrects an output disturbed by noise; it does not help a floating input or a stuck contact, and it is not counted in `relayOps`. Nothing changes for `RELAY_FLOAT_OFF 1`.
+* **Docs: driving the relay properly** (docs/06 step 3b): a MOSFET switch on the valve's negative lead, or an NPN stage for a relay module, both with defined off levels; a recipe for watching `/api/health` with Uptime Kuma; the limits of the setup password in the image and of the update target address.
+* `noyyal-admin` logs the person who ran it (`cli:youruser`), not the service user.
+* Looked at and left alone: `audit-purge --days -1` (it does what `--days 0` is documented to do), the clock-based config version (it takes a database reset on top of a clock jump), account lockout, `backend.env` readable by the service user.
+
 ## 1.0.31
 **Backend, firmware and a small app update** (from the 1.0.30 review, and the overnight flood of 7 Dec: a relay that kept clicking while the app said the valve was closed).
 * **A dead controller no longer looks online.** The app trusted the broker's retained "online" message, which survives a hard broker crash or a power cut. A controller is now online only while its last report is at most 90 s old (it reports every 30 s). A stored report of unknown age shows "Waiting" until the next heartbeat. Start is not offered for an offline controller.

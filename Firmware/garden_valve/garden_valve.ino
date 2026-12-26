@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.31"
+#define FW_VERSION "1.0.32"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -392,24 +392,51 @@ void saveSettings() {
   writeJsonFile("/settings.json", d);
 }
 
-// Applies a config JSON onto cfg, field by field, rejecting out-of-range values.
+// A field that is present must have the right type and be in range. A wrong type (a string, a float, a negative number
+// for an unsigned value) is a rejection, never silently "the old value". A missing field keeps the current value.
+bool numField(JsonVariantConst v, int64_t lo, int64_t hi, int64_t &out) {
+  if (v.isNull()) return true;                                   // absent: keep what is stored
+  if (v.is<int64_t>()) {
+    int64_t x = v.as<int64_t>();
+    if (x >= lo && x <= hi) { out = x; return true; }
+  }
+  return false;
+}
+
+// "ver" is optional (a config without one is always accepted, as before), but a version that is present
+// must be a valid unsigned 32-bit number: anything else used to read as 0, which means "always accepted".
+bool versionField(JsonVariantConst d, uint32_t &ver) {
+  JsonVariantConst v = d["ver"];
+  ver = 0;
+  if (v.isNull()) return true;
+  if (!v.is<uint32_t>()) return false;
+  ver = v.as<uint32_t>();
+  return true;
+}
+
+// Applies a config JSON onto cfg, field by field, rejecting wrong types and out-of-range values.
 void applyConfigJson(JsonVariantConst d) {
-  uint32_t newVer = d["ver"] | 0u;           // a version of 0 never lowers the stored one (versions only go up)
-  bool allValid = true;                      // the version is taken over only if nothing had to be rejected
+  uint32_t newVer = 0;                       // a version of 0 never lowers the stored one (versions only go up)
+  bool allValid = versionField(d, newVer);   // the version is taken over only if nothing had to be rejected
+  if (!allValid) Serial.println("Config version is not a valid number, ignored");
 
-  uint32_t mr = d["maxRunSec"] | cfg.maxRunSec;
-  if (mr >= MIN_MAX_RUN_SEC && mr <= HARD_CEILING_SEC) cfg.maxRunSec = mr;
-  else { allValid = false; Serial.println("maxRunSec out of range, ignored"); }
+  int64_t v = 0;
+  v = cfg.maxRunSec;
+  if (numField(d["maxRunSec"], MIN_MAX_RUN_SEC, HARD_CEILING_SEC, v)) cfg.maxRunSec = (uint32_t)v;
+  else { allValid = false; Serial.println("maxRunSec wrong or out of range, ignored"); }
 
-  uint32_t md = d["maxDailySec"] | cfg.maxDailySec;
-  if (md >= MIN_MAX_DAILY_SEC && md <= MAX_MAX_DAILY_SEC) cfg.maxDailySec = md;
-  else { allValid = false; Serial.println("maxDailySec out of range, ignored"); }
+  v = cfg.maxDailySec;
+  if (numField(d["maxDailySec"], MIN_MAX_DAILY_SEC, MAX_MAX_DAILY_SEC, v)) cfg.maxDailySec = (uint32_t)v;
+  else { allValid = false; Serial.println("maxDailySec wrong or out of range, ignored"); }
 
-  int tz = d["tzMin"] | cfg.tzMin;
-  if (tz >= -720 && tz <= 840) cfg.tzMin = tz;
-  else { allValid = false; Serial.println("tzMin out of range, ignored"); }
+  v = cfg.tzMin;
+  if (numField(d["tzMin"], -720, 840, v)) cfg.tzMin = (int)v;
+  else { allValid = false; Serial.println("tzMin wrong or out of range, ignored"); }
 
-  if (!d["catchUp"].isNull()) cfg.catchUp = d["catchUp"] | false;
+  if (!d["catchUp"].isNull()) {
+    if (d["catchUp"].is<bool>()) cfg.catchUp = d["catchUp"].as<bool>();
+    else { allValid = false; Serial.println("catchUp is not true/false, ignored"); }
+  }
 
   JsonArrayConst arr = d["schedules"];
   if (!arr.isNull()) {
@@ -418,14 +445,25 @@ void applyConfigJson(JsonVariantConst d) {
     for (JsonObjectConst o : arr) {
       if (i >= 3) { allValid = false; Serial.println("More than 3 schedules: the rest are ignored"); break; }
       Schedule &s = cfg.s[i++];
-      int days = o["days"] | 0;
-      int h    = o["h"]    | 0;
-      int m    = o["m"]    | 0;
-      int dur  = o["dur"]  | 0;
+      // The same limits the server enforces. A schedule with any wrong field is disabled (better no watering
+      // than watering at a time nobody asked for) and the settings version stays as it was.
+      bool fieldsOk = true;
+      int64_t days = 0, h = 0, m = 0, dur = 0, every = 0, anchor = 0;
+      fieldsOk &= numField(o["days"], 0, 127, days);
+      fieldsOk &= numField(o["h"], 0, 23, h);
+      fieldsOk &= numField(o["m"], 0, 59, m);
+      fieldsOk &= numField(o["dur"], 0, (int64_t)HARD_CEILING_SEC, dur);
+      fieldsOk &= numField(o["every"], 0, 65535, every);
+      fieldsOk &= numField(o["anchor"], 0, 65535, anchor);
+      if (!o["en"].isNull() && !o["en"].is<bool>()) fieldsOk = false;
       s.en   = o["en"] | false;
-      s.days = (uint8_t)(days & 0x7F);
-      int every = o["every"] | 0;
-      int anchor = o["anchor"] | 0;
+      s.days = (uint8_t)days;
+      if (!fieldsOk) {
+        s = Schedule();                      // all defaults, disabled
+        allValid = false;
+        Serial.println("Schedule with a wrong or out-of-range field disabled");
+        continue;
+      }
       if (every >= 2 && every <= MAX_EVERY_DAYS && anchor >= 1 && anchor <= 65535) {
         s.every  = (uint8_t)every;
         s.anchor = (uint16_t)anchor;
@@ -434,9 +472,9 @@ void applyConfigJson(JsonVariantConst d) {
         allValid = false;
         Serial.println("Schedule with an invalid interval disabled");
       }
-      s.h    = (uint8_t)constrain(h, 0, 23);
-      s.m    = (uint8_t)constrain(m, 0, 59);
-      s.dur  = (uint16_t)constrain(dur, 0, (int)HARD_CEILING_SEC);
+      s.h    = (uint8_t)h;
+      s.m    = (uint8_t)m;
+      s.dur  = (uint16_t)dur;
     }
   }
   // Reported as applied (and kept) only when every part was accepted: the app then never says "applied"
@@ -590,7 +628,8 @@ void handleCmd(JsonDocument &d) {
 }
 
 void handleConfig(JsonDocument &d) {
-  uint32_t ver = d["ver"] | 0u;
+  uint32_t ver = 0;
+  if (!versionField(d, ver)) { Serial.println("Config with an invalid version ignored"); return; }
   // Versions only go up (the backend bases them on the clock): the same one is already applied,
   // and an older one must never replace a newer one. Version 0 (no version) is always accepted.
   if (ver != 0 && ver <= cfg.ver) return;
@@ -948,6 +987,17 @@ void loop() {
   // 1. Safety first: close the valve when its time is up (independent of network and clock)
   if (valveOn && budgetLeftSec() == 0) closeValve("daily_limit");
   else if (valveOn && remainingSec() == 0) closeValve("timeout");
+
+  // 1a. With a driven output (RELAY_FLOAT_OFF 0) the "off" level is written again once a second while the valve is
+  // closed, so an output disturbed by noise is corrected within a second. It is not counted in relayOps (it is not a
+  // change). It cannot help against a floating input (RELAY_FLOAT_OFF 1) or a relay contact that is stuck.
+#if !RELAY_FLOAT_OFF
+  static uint32_t lastReassertMs = 0;
+  if (!valveOn && millis() - lastReassertMs >= 1000) {
+    lastReassertMs = millis();
+    digitalWrite(RELAY_PIN, !RELAY_ON_LEVEL);
+  }
+#endif
 
   // 1b. Network updates: the window closes by itself (see the OTA section)
   if (!otaKeyBroken) {

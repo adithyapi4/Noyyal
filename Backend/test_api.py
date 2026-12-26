@@ -247,6 +247,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 502)
         self.assertEqual(calls, ["add", "del"])
 
+    def test_start_is_refused_for_a_controller_that_only_looks_online(self):
+        import time as _t
+        dev, h = self.make_system()
+        state = {"valve": "off", "cfgVer": 1}
+        body = {"action": "on", "duration_sec": 60}
+        appmod.bridge.snapshot.return_value = (state, "online", _t.time() - 3 * 86400)          # retained, controller dead
+        r = self.c.post(f"/api/devices/{dev}/valve", headers=h, json=body)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("offline", r.json()["detail"])
+        appmod.bridge.snapshot.return_value = (state, "online", None)                            # stored report, age unknown
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h, json=body).status_code, 409)
+        appmod.bridge.snapshot.return_value = (None, None, None)                                 # never heard
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h, json=body).status_code, 409)
+        appmod.bridge.snapshot.return_value = (state, "online", _t.time() - 10)                  # live
+        self.assertNotEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h, json=body).status_code, 409)
+
     def test_a_stale_online_message_does_not_make_a_dead_controller_look_online(self):
         import time as _t
         dev, h = self.make_system()

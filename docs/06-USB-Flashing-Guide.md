@@ -70,7 +70,33 @@ the transistor inverts the logic, so the old firmware settings on the new wiring
 Whatever you use, **the relay must be silent when off:** after Stop, listen for a minute, and see the soak test in docs/08 section A2.
 
 **An independent cutoff is strongly recommended** (README, "How it keeps the water under control", and docs/03 "Independent cutoff").
-* `FW_VERSION`: shown in the app. Currently `"1.0.31"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.32"`.
+
+## 3b. Driving the relay properly (recommended for every new build)
+
+The firmware can drive the output two ways. `RELAY_FLOAT_OFF 1` releases the pin when the valve is off and trusts the module to hold itself off. `RELAY_FLOAT_OFF 0` always drives the pin
+(low or high) and, from 1.0.32, writes the "off" level again once a second while the valve is closed, so a glitched output is corrected within a second. The second way is the right one, and
+the two wirings below make it work with a 12 V solenoid valve. Build and test either with the valve disconnected, **before** flashing: the new wiring inverts the logic compared with a floating-input module.
+
+**Best: no relay at all, a MOSFET on the valve's negative lead** (a 12 V DC valve needs no mechanical contact):
+```
+ +12 V ──────────────┬──── valve + 
+                     │      (flyback diode across the valve: stripe to +12 V)
+                     └──── valve −  ──── drain ┐
+                                               IRLZ44N (or IRL540N)
+ D5 ──[ 220 Ω ]───────────────────────── gate  │
+                  └──[ 100 kΩ ]── gate to source │
+ GND (controller and 12 V supply together) ───── source ┘
+```
+* Use a **logic-level** MOSFET. The common "IRF520 module" is not: it needs about 10 V on the gate.
+* The 100 kΩ from gate to source holds it off while the controller boots, resets or crashes. The 220 Ω limits the switching current from the pin.
+* `device_config.h`: `RELAY_ON_LEVEL HIGH`, `RELAY_FLOAT_OFF 0`. Keep the flyback diode across the valve.
+* A MOSFET can still fail shorted: keep an independent cutoff (docs/03).
+
+**Smaller change: keep your relay module and add an NPN stage:** D5 through 10 kΩ to the base of a 2N2222 or BC547, 100 kΩ from base to GND, collector to the module's IN, emitter to GND,
+10 kΩ from IN to the module's VCC if it has no pull-up of its own (measure first, see above). Same settings: `RELAY_ON_LEVEL HIGH`, `RELAY_FLOAT_OFF 0`.
+
+Either way, run the silent-when-off tests in docs/08 section A2 before the valve is connected.
 
 ## 4. Board settings (Tools menu)
 
@@ -85,7 +111,7 @@ Whatever you use, **the relay must be silent when off:** after Stop, listen for 
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.31`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.32`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

@@ -1,4 +1,4 @@
-# Noyyal 1.0.31
+# Noyyal 1.0.32
 
 A home garden watering system you own end to end.
 
@@ -58,11 +58,11 @@ A home garden watering system you own end to end.
 * Server: the database folder is private to the service user and the service runs with extra systemd restrictions (docs/03, "Server hardening").
 * **Signed firmware updates**: a controller installs a network update only if it is signed with your private key (which never leaves your PC). Updates are closed by default: the backend opens a 5-minute window with a one-time password for each update (docs/05). There is no shared OTA password.
 * Public address: Tailscale Funnel on port **8443**.
-* Known limits: no rollback protection for signed updates; the update file travels unencrypted on the LAN; the controller's clock comes from unauthenticated NTP (the daily limit does not depend on it); a power cut resets the daily count. **Stop is deliberately never checked** (no expiry, no duplicate-id test): it must work almost every time, and a stale Stop can at worst cut a run short. Treat your LAN as trusted.
+* Known limits: no rollback protection for signed updates; the update file travels unencrypted on the LAN; the setup Wi-Fi password is compiled into the firmware image, which travels unencrypted on the LAN (it only matters while a controller's setup network is open and an attacker is in radio range); the address a controller reports for its own update is trusted if it is any private LAN address (the one-time update password only opens that one controller's window); the controller's clock comes from unauthenticated NTP (the daily limit does not depend on it); a power cut resets the daily count. **Stop is deliberately never checked** (no expiry, no duplicate-id test): it must work almost every time, and a stale Stop can at worst cut a run short. Treat your LAN as trusted.
 * Controller to broker: **MQTT over TLS only**, pinned to your broker's key; each controller can only read its own commands/settings and write its own status.
 * Admin-only: creating systems and users, who sees what, the maximum water time, the activity log.
 * Everything important is written to a permanent **activity log** (Admin > Activity, or `manage.py audit`).
 
 ## Version
 
-1.0.31 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).
+1.0.32 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

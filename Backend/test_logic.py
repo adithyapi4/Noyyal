@@ -661,6 +661,66 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round19Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_start_uses_the_same_online_rule_as_the_app(self):
+        src = self._read("app.py")
+        valve = src.split("def valve(")[1].split("# Every command carries an id")[0]
+        self.assertIn('logic.build_status(state, online_msg, reported_at, row["cfg_ver"], time.time())["online"]', valve)
+        self.assertNotIn('online != "online"', valve)
+
+    def test_the_cli_logs_the_person_not_the_service_user(self):
+        src = self._read("manage.py")
+        self.assertIn('os.environ.get("SUDO_USER")', src)
+
+    def test_firmware_rejects_wrongly_typed_config_fields(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        fn = ino.split("void applyConfigJson")[1].split("void saveConfig")[0]
+        for old in ('d["maxRunSec"] | cfg.maxRunSec', 'd["maxDailySec"] | cfg.maxDailySec', 'd["tzMin"] | cfg.tzMin',
+                    "constrain(h, 0, 23)", "constrain(m, 0, 59)", "constrain(dur"):
+            self.assertNotIn(old, fn, old)          # no more silent fallback or clamping
+        self.assertIn("numField(o[\"days\"], 0, 127, days)", fn)
+        self.assertIn("numField(o[\"h\"], 0, 23, h)", fn)
+        self.assertIn("numField(o[\"m\"], 0, 59, m)", fn)
+        self.assertIn("is<bool>()", fn)
+        helpers = ino.split("bool numField")[1].split("void applyConfigJson")[0]
+        self.assertIn("v.is<int64_t>()", helpers)
+        self.assertIn("v.is<uint32_t>()", helpers)
+
+    def test_firmware_limits_match_the_servers(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        # days 0..127, hour 0..23, minute 0..59 and a duration up to the hard ceiling: the server's own limits
+        self.assertEqual((logic.HARD_CEILING_SEC, logic.MAX_EVERY), (7200, 30))
+        import re
+        self.assertRegex(ino, r"HARD_CEILING_SEC\s*=\s*2UL \* 3600UL")
+        self.assertRegex(ino, r"MAX_EVERY_DAYS\s*=\s*30")
+
+    def test_a_version_that_is_present_but_invalid_is_ignored(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        hc = ino.split("void handleConfig")[1].split("\n}\n")[0]
+        self.assertIn("if (!versionField(d, ver))", hc)
+        self.assertIn("return;", hc.split("versionField")[1].split("\n")[0])
+
+    def test_the_off_level_is_written_again_only_when_driven(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        loop = ino.split("void loop()")[1]
+        block = loop.split("#if !RELAY_FLOAT_OFF")[1].split("#endif")[0]
+        self.assertIn("!valveOn", block)
+        self.assertIn("digitalWrite(RELAY_PIN, !RELAY_ON_LEVEL)", block)
+        self.assertNotIn("relayOps", block)               # not a change: it must not look like one
+
+    def test_the_delete_warning_mentions_an_offline_controller(self):
+        dart = self._read("..", "App", "lib", "admin_screen.dart")
+        self.assertIn("switched off or offline", dart)
+
+
 class Round18Tests(unittest.TestCase):
     def _read(self, *parts):
         import os
@@ -769,7 +829,7 @@ class Round17Tests(unittest.TestCase):
     def test_every_rejected_part_keeps_the_old_settings_version(self):
         src = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
-        self.assertEqual(fn.count("allValid = false;"), 5)   # max run, max daily, tz, a 4th schedule, a bad interval
+        self.assertEqual(fn.count("allValid = false;"), 7)   # max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, a bad interval
 
     def test_mosquitto_waits_for_the_network_and_keeps_trying(self):
         text = self._read("deploy", "mosquitto-wait-for-network.conf")
@@ -864,7 +924,7 @@ class Round15Tests(unittest.TestCase):
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
         self.assertIn("if (newVer && allValid) cfg.ver = newVer;", fn)
         self.assertNotIn("if (newVer) cfg.ver = newVer;", fn)
-        self.assertEqual(fn.count("allValid = false;"), 5)     # max run, max daily, tz, a 4th schedule, invalid interval
+        self.assertEqual(fn.count("allValid = false;"), 7)     # max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, invalid interval
 
     def test_a_stop_has_room_next_to_slow_requests(self):
         import os

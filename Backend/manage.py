@@ -46,7 +46,8 @@ def get_user(con, name):
 def log_cli(action, dev=None, result=None, **detail):
     """Record what was done from this command line in the permanent activity log."""
     try:
-        who = "cli:" + getpass.getuser()
+        # noyyal-admin runs as the service user through sudo: log the person who typed the command
+        who = "cli:" + (os.environ.get("SUDO_USER") or getpass.getuser())
     except Exception:
         who = "cli"
     with db.connect() as con:

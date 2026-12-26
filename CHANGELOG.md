@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.13
+Thirteenth round of review fixes: **backend and app** (firmware: version number only, re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
+* **A slow push no longer delays the activity log or loses events.** The worker that writes the log hands pushes to a second worker with its own queue. If Firebase is slow or unreachable, only the pushes wait (and, once that queue is full, are dropped with a log line); "started" and "stopped" lines appear at once. A test uses a push that hangs.
+* **A compromised controller cannot push the settings version toward 2^32.** A reported version more than a day ahead of the clock-based numbering is ignored (it could never be genuine).
+* **Password change and admin reset give back an attempt that ended in "server busy"** (503), like sign-in does. Test: eight busy answers in a row, then a plain 403, not a 15-minute lock.
+* **Refresh tokens:** refreshing more than 10 times a minute for one user gives 429, and tokens that already ran out (the old side of a rotation) no longer count toward the 20 slots, so a looping client cannot push another phone's session out.
+* **`base_ver` is required when schedules are sent** (428 without it), so any other client cannot silently replace newer schedules. The app always sent it.
+* **"System deleted" is written after the deletion**, not before, so a failed delete leaves no such line.
+* **Sudoers line lists the exact argument shape** (`add|set|del` plus `g` and 8 hex digits) instead of `*`. You must replace the line (docs/03). `sudo visudo -c` checks the syntax; I could not run sudo here.
+* **App:** `1e307` as a time or limit no longer throws (the product overflowed to infinity); inputs are also bounded.
+* Not changed (by choice): clock source for command expiry (documented NTP trade-off, the water ceiling does not depend on the clock; the optional LAN clock helps), credentials shown on screen at creation (selectable on purpose so you can copy them; screenshot blocking is not added), and the one extra database connection per system in the list of systems (a handful of systems, no measurable cost).
+
 ## 1.0.12
 Twelfth round of review fixes: **backend and app** (firmware only gets its version number: re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
 * **The app no longer overwrites someone else's settings.** The screen refreshes every few seconds, also while an edit dialog is open, so a stale edit used to go out with the fresh version number and pass the server's check. The version is now taken before the dialog opens and the save is refused (with a message and a refresh) if the settings changed meanwhile. This also fixes "Delete" removing the wrong schedule after a change. Schedule toggles and the system-settings dialog use the same rule.

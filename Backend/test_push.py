@@ -308,6 +308,28 @@ class SenderTests(unittest.TestCase):
         self.assertEqual([e["event"] for e in seen], ["started"])
 
 
+    def test_a_slow_push_does_not_delay_the_activity_log(self):
+        import threading
+        import time as _t
+        seen, release = [], threading.Event()
+
+        class Slow(push.FcmSender):
+            configured = True
+        n = push.Notifier(Slow(""), lambda d: (None, []), lambda t: None, on_event=seen.append, tick_sec=0.1)
+        n.deliver = lambda ev: release.wait(5)            # the push hangs (FCM unreachable)
+        n.start()
+        for i in range(5):
+            n.feed(f"g{i}", {"valve": "off"}, _t.time())
+            n.feed(f"g{i}", {"valve": "on", "remainingSec": 600, "src": "app"}, _t.time())
+        for _ in range(30):
+            if len(seen) == 5:
+                break
+            _t.sleep(0.1)
+        release.set()
+        n.stop()
+        self.assertEqual(len(seen), 5, "the log waited for the stuck push")
+
+
 if __name__ == "__main__":
     unittest.main()
 

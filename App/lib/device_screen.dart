@@ -238,11 +238,12 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final minutes = double.tryParse(maxMin.text.trim().replaceAll(',', '.'));
     final hours = double.tryParse(maxDayH.text.trim().replaceAll(',', '.'));
     if (ok != true) return;
-    if (minutes == null || !minutes.isFinite) {
+    // (also bounded: 1e307 is finite, but times 60 it is not, and .round() throws on infinity)
+    if (minutes == null || !minutes.isFinite || minutes.abs() > 1e6) {
       _snack('Enter the maximum water time as a number of minutes');
       return;
     }
-    if (hours == null || !hours.isFinite) {
+    if (hours == null || !hours.isFinite || hours.abs() > 1e5) {
       _snack('Enter the maximum water per day as a number of hours');
       return;
     }

@@ -67,7 +67,7 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
 
   void _save() {
     final minutes = double.tryParse(_dur.text.trim().replaceAll(',', '.'));
-    if (minutes == null || !minutes.isFinite) {
+    if (minutes == null || !minutes.isFinite || minutes.abs() > 1e6) {
       setState(() => _error = 'Enter the duration as a number of minutes');
       return;
     }

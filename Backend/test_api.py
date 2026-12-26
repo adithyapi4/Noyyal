@@ -265,21 +265,26 @@ class ApiTests(unittest.TestCase):
         r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": 120})     # the admin lowers the cap
         self.assertEqual(r.status_code, 200, r.text)
         sched = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 60}]
-        r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"schedules": sched})     # the user saves afterwards
+        fresh = self.c.get(f"/api/devices/{dev}", headers=hu).json()["config"]["version"]
+        r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"schedules": sched, "base_ver": fresh})     # the user saves afterwards
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["config"]["max_run_sec"], 120)
         # and a save based on an outdated version is refused
         r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"schedules": sched, "base_ver": seen})
         self.assertEqual(r.status_code, 409)
 
+    def version(self, dev, headers):
+        return self.c.get(f"/api/devices/{dev}", headers=headers).json()["config"]["version"]
+
     def test_overlapping_schedules_and_lowering_below_a_schedule(self):
         dev, ha = self.make_system()
         two = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 300}, {"en": True, "days": 127, "h": 6, "m": 0, "dur": 600}]
-        r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": two})
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": two, "base_ver": self.version(dev, ha)})
         self.assertEqual(r.status_code, 422)
         self.assertIn("overlap", r.json()["detail"])
         one = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 600}]
-        self.assertEqual(self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": one}).status_code, 200)
+        self.assertEqual(self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": one, "base_ver": self.version(dev, ha)}).status_code, 200)
+        self.assertEqual(self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": one}).status_code, 428)
         r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": 120})
         self.assertEqual(r.status_code, 422)
         self.assertIn("Change that schedule first", r.json()["detail"])

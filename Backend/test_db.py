@@ -317,3 +317,19 @@ class Round11Db(Base):
             self.assertEqual(db.drop_rotated_tokens(con, u, 1000, 35), 1)
             left = [r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")]
         self.assertEqual(left, ["normal"])
+
+
+    def test_trim_does_not_let_expired_tokens_take_slots(self):
+        import time
+        with db.connect() as con:
+            u = add_user(con, "carol")["id"]
+            for i in range(db.MAX_REFRESH_TOKENS_PER_USER - 1):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
+                            (f"live{i}", u, int(time.time()) + 86400))
+            for i in range(10):            # rotated away, already run out
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
+                            (f"old{i}", u, int(time.time()) - 5))
+            db.trim_refresh_tokens(con, u)
+            left = {r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens WHERE user_id=?", (u,))}
+        self.assertEqual(len(left), db.MAX_REFRESH_TOKENS_PER_USER - 1)
+        self.assertTrue(all(x.startswith("live") for x in left))

@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.12"
+VERSION = "1.0.13"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -59,6 +59,7 @@ user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
 
 # Admin actions that restart or reload the broker (a restart drops every controller for a few seconds).
 broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
+refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)   # refreshes per user per minute
 
 
 def policy(password, username):
@@ -201,6 +202,17 @@ def ip_ok(key):
     """The attempt succeeded: give the counted attempt back."""
     if key:
         ip_fails.refund(key)
+
+
+def check_password_counted(password, stored, ipk, throttle_obj, throttle_key):
+    """check_password for a request whose attempt was already counted (address and name): when the answer is
+    an error and no verdict (the server being busy), the attempt is given back."""
+    try:
+        return check_password(password, stored)
+    except Exception:
+        ip_ok(ipk)
+        throttle_obj.refund(throttle_key)
+        raise
 
 
 # A password check is slow and needs 32 MiB of memory, so only a few run at the same time.
@@ -549,7 +561,10 @@ def _heal_config_version(dev, state):
     takes them and the app does not show a wrong "applied"."""
     try:
         v = state.get("cfgVer")
-        if not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32 - 1:
+        # A reported version far ahead of the clock-based numbering cannot be genuine: following it would
+        # push the next saves toward 2^32, which the controller cannot hold. Ignore it (a day of margin).
+        if (not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32 - 1
+                or v > time.time() + 86400):
             return
         with db.connect() as con:                  # a plain read first: no write lock on every report
             row = con.execute("SELECT cfg_ver FROM devices WHERE id=?", (dev,)).fetchone()
@@ -891,6 +906,10 @@ def refresh(body: RefreshIn, request: Request):
                           (token_hash,)).fetchone()
         if not row or row["expires_at"] < now:
             raise HTTPException(401, "Session expired")
+        # The app refreshes about every 30 minutes. A client doing it in a loop would push other phones'
+        # tokens out of the user's 20 slots, so this is limited per user (a wrong token never gets here).
+        if not refresh_limiter.allow(row["user_id"]):
+            raise HTTPException(429, "Too many refreshes. Wait a moment")
         # Rotate: the used token stays valid for REFRESH_GRACE_SEC more seconds only, so that a phone
         # whose answer got lost on a weak connection can ask again instead of being signed out.
         if con.execute("UPDATE refresh_tokens SET expires_at=? WHERE token_hash=?",
@@ -1028,7 +1047,6 @@ def rotate_password(dev_id: str, user=Depends(require_admin)):
 def delete_device(dev_id: str, user=Depends(require_admin)):
     row = get_device(user, dev_id)
     rate_limit_broker()
-    audit(user["username"], "system_deleted", dev_id, name=row["name"])
     # 1. If the controller is online: close the valve and wipe its stored schedules.
     bridge.retire_device(row)
     time.sleep(1.5)                                  # let it apply that before it is cut off
@@ -1036,6 +1054,7 @@ def delete_device(dev_id: str, user=Depends(require_admin)):
     #    backend does not republish this system's config on reconnect.
     with db.connect() as con:
         con.execute("DELETE FROM devices WHERE id=?", (dev_id,))
+    audit(user["username"], "system_deleted", dev_id, name=row["name"])   # only once it has happened
     bridge.forget(dev_id)
     try:
         # 3. Remove its broker login. The helper restarts the broker, which also
@@ -1100,6 +1119,9 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
                                  or body.tz_min is not None or body.catch_up is not None):
         raise HTTPException(403, "Only an admin can change the name, maximum water time, "
                                  "maximum water per day, timezone or catch-up setting")
+    if body.schedules is not None and body.base_ver is None:
+        # Without the version the client read, a stale list would silently replace newer schedules.
+        raise HTTPException(428, "Send base_ver (the settings version you read) together with schedules")
     new_name = valid_name(body.name) if body.name is not None else None
     with db.connect() as con:
         # Read, check and write in ONE transaction: another save cannot slip in between and then be
@@ -1208,7 +1230,7 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         row = con.execute("SELECT pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
-    if not check_password(body.old_password, row["pw_hash"]):
+    if not check_password_counted(body.old_password, row["pw_hash"], ipk, pw_throttle, user["username"]):
         pw_throttle.fail(user["username"])
         audit(user["username"], "password_change_failed", ip=ip)
         ip_failed(ipk)
@@ -1298,7 +1320,7 @@ def reset_password(body: PasswordResetIn, request: Request, user_id: int = Path(
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         own = con.execute("SELECT pw_hash FROM users WHERE id=?", (admin["id"],)).fetchone()
-    if not check_password(body.admin_password, own["pw_hash"]):
+    if not check_password_counted(body.admin_password, own["pw_hash"], ipk, pw_throttle, admin["username"]):
         pw_throttle.fail(admin["username"])
         audit(admin["username"], "password_change_failed", ip=ip)
         ip_failed(ipk)

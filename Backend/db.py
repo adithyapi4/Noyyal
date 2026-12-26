@@ -1,4 +1,5 @@
 """SQLite storage shared by the API (app.py) and the admin tool (manage.py)."""
+import time
 import json
 import os
 import sqlite3
@@ -210,7 +211,9 @@ MAX_REFRESH_TOKENS_PER_USER = 20
 
 
 def trim_refresh_tokens(con, user_id):
-    """A user keeps their 20 newest refresh tokens (rows are added in order)."""
+    """A user keeps their 20 newest refresh tokens (rows are added in order). Tokens that have already run out
+    (the old side of a rotation) are removed first so that they do not take slots from live ones."""
+    con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?", (user_id, int(time.time())))
     con.execute(
         "DELETE FROM refresh_tokens WHERE user_id=? AND token_hash NOT IN "
         "(SELECT token_hash FROM refresh_tokens WHERE user_id=? ORDER BY rowid DESC LIMIT ?)",

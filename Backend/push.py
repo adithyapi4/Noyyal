@@ -123,8 +123,10 @@ class Notifier:
         self.tracker = tracker or logic.WateringTracker()
         self.tick_sec = tick_sec
         self._q = queue.Queue(maxsize=200)
+        self._dq = queue.Queue(maxsize=200)   # events waiting for a push (a second worker sends them)
         self._stop = threading.Event()
         self._thread = None
+        self._dthread = None
 
     @property
     def enabled(self):
@@ -134,6 +136,10 @@ class Notifier:
         # The worker always runs: it also feeds the activity log. Sending needs push set up.
         self._thread = threading.Thread(target=self._run, name="notifier", daemon=True)
         self._thread.start()
+        # Sending can be slow (every FCM call may wait for up to 10 s, once per token). It has its own
+        # worker so that a slow or unreachable FCM never delays the activity log or fills the first queue.
+        self._dthread = threading.Thread(target=self._deliver_loop, name="notifier-send", daemon=True)
+        self._dthread.start()
         if self.enabled:
             log.info("Push notifications are on")
         else:
@@ -141,8 +147,9 @@ class Notifier:
 
     def stop(self):
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=5)
+        for t in (self._thread, self._dthread):
+            if t:
+                t.join(timeout=5)
 
     # called from the MQTT thread: must be quick
     STALE_REPORT_SEC = 300
@@ -196,6 +203,20 @@ class Notifier:
                     if self.on_event:
                         self.on_event(ev)
                     if self.enabled:
-                        self.deliver(ev)
+                        try:
+                            self._dq.put_nowait(ev)
+                        except queue.Full:
+                            log.warning("Push queue full (is FCM unreachable?): no push for one event of %s", ev["dev"])
                 except Exception:      # keep the worker alive whatever happens
-                    log.exception("Could not deliver a notification")
+                    log.exception("Could not handle a watering event")
+
+    def _deliver_loop(self):
+        while not self._stop.is_set():
+            try:
+                ev = self._dq.get(timeout=self.tick_sec)
+            except queue.Empty:
+                continue
+            try:
+                self.deliver(ev)
+            except Exception:
+                log.exception("Could not deliver a notification")

@@ -118,7 +118,9 @@ Each controller gets its own login later, automatically, when you add a system i
 **3d. Let the backend add and remove controller logins, and nothing else:**
 
 ```bash
-echo 'garden ALL=(root) NOPASSWD: /usr/local/sbin/garden-broker-user add *, /usr/local/sbin/garden-broker-user set *, /usr/local/sbin/garden-broker-user del *' | sudo tee /etc/sudoers.d/garden-backend
+ID='g[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'     # a system id: "g" and 8 hex digits, nothing else
+H=/usr/local/sbin/garden-broker-user
+echo "garden ALL=(root) NOPASSWD: $H add $ID, $H set $ID, $H del $ID" | sudo tee /etc/sudoers.d/garden-backend
 sudo chmod 440 /etc/sudoers.d/garden-backend && sudo visudo -c
 ```
 
@@ -150,7 +152,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.12","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.13","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

@@ -145,6 +145,9 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Create and delete a system on a slow connection: the app waits (up to 90 s) instead of saying "server did not answer".
 - [ ] Typing `NaN` or `Infinity` as a number in the settings dialog or the schedule editor shows the "enter a number" message instead of crashing.
 - [ ] After restarting the backend while a controller's valve was open and reported earlier, no "Finished (timer)" notification arrives.
+- [ ] `sudo -u garden sudo -n /usr/local/sbin/garden-broker-user del g12345678` is allowed by sudo (it then reports an unknown id or does nothing), and `... del g12345678 extra` and `... del ../x` are refused by sudo.
+- [ ] With push notifications set up, stop the server's internet access for a minute (or point `GARDEN_FCM_CREDENTIALS` at a file that cannot reach Google) and water: the activity log still shows "started" and "stopped" at once.
+- [ ] Entering `1e307` as the maximum water time in the app shows a message and does not crash.
 - [ ] Two phones open the same system. On phone A open a schedule to edit it and wait; on phone B change a setting and save; then save on A: A is told the settings changed and nothing is overwritten (also for the system settings dialog).
 - [ ] Press Start, and while it is still working press Stop: Stop reacts at once.
 - [ ] A run started by "Catch up after a restart" shows "Resumed by a schedule after a restart".

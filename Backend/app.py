@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.50"
+VERSION = "1.0.51"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -513,7 +513,7 @@ class Bridge:
         watering and wipe its stored schedules, so it cannot keep running them."""
         dev = row["id"]
         self.retiring.add(dev)       # before the wipe goes out: the controller will report the wipe's higher version
-        wipe = logic.device_config_payload(row["cfg_ver"] + 1, row["max_run_sec"],
+        wipe = logic.device_config_payload(logic.next_config_version(row["cfg_ver"], time.time()), row["max_run_sec"],
                                            row["tz_min"], [], False, row["max_daily_sec"])
         if self.connected():
             self.client.publish(f"garden/{dev}/config",
@@ -613,6 +613,8 @@ _publish_lock = threading.Lock()
 def publish_latest(dev_id):
     """Publish the CURRENT stored settings of a system. Two saves racing each other both end up
     publishing the final row, so the retained settings can never be older than the database."""
+    if dev_id in bridge.retiring:
+        return None            # being deleted: its stored schedules were wiped on purpose and must not come back
     with _publish_lock:
         with db.connect() as con:
             row = con.execute("SELECT * FROM devices WHERE id=?", (dev_id,)).fetchone()
@@ -864,7 +866,7 @@ class ScheduleIn(BaseModel):
     days: int = Field(ge=0, le=127)          # bit0 = Sunday ... bit6 = Saturday
     h: int = Field(ge=0, le=23)
     m: int = Field(ge=0, le=59)
-    dur: int = Field(ge=logic.MIN_MAX_RUN_SEC, le=logic.HARD_CEILING_SEC)
+    dur: int = Field(ge=1, le=logic.HARD_CEILING_SEC)   # the minimum (10 s) is checked in validate_config, which names the schedule
     # 0 = on the chosen weekdays; 2..30 = every N days, counted from the local day number "anchor"
     # (days since 1970-01-01 in the system's timezone) and then "days" is not used.
     every: int = Field(default=0, ge=0, le=logic.MAX_EVERY)
@@ -1304,8 +1306,9 @@ def rotate_password(dev_id: str, body: AdminConfirmIn, request: Request, user=De
 
 @app.delete("/api/devices/{dev_id}", status_code=204)
 def delete_device(dev_id: str, body: AdminConfirmIn, request: Request, user=Depends(require_admin)):
-    row = get_device(user, dev_id)
-    confirm_admin(user, body.admin_password, request)
+    get_device(user, dev_id)
+    confirm_admin(user, body.admin_password, request)       # slow: the row is read AFTER it (see below)
+    row = get_device(user, dev_id)                          # the settings as they are now, not before the check
     rate_limit_broker()
     # 1. If the controller is online: close the valve and wipe its stored schedules.
     try:
@@ -1365,7 +1368,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
         duration = None
         last = _stop_sent.get(dev_id)
         st_now, _on, _rep = bridge.snapshot(dev_id)
-        valve_open_now = isinstance(st_now, dict) and st_now.get("valve") == "on"
+        valve_open_now = bool(_on) and isinstance(st_now, dict) and st_now.get("valve") == "on"     # an offline controller's last "on" is not current
         # Only coalesce while the valve is reported closed: if it is open (a schedule may have started in that
         # second) this Stop is a new one and must be sent.
         if last and not valve_open_now and time.monotonic() - last[0] < STOP_COALESCE_SEC:
@@ -1429,6 +1432,8 @@ def put_config(dev_id: str, body: ConfigIn, request: Request, user=Depends(curre
         old = db.get_visible_device(con, user, dev_id)
         if not old:
             raise HTTPException(404, "Unknown system")
+        if dev_id in bridge.retiring:
+            raise HTTPException(409, "This system is being removed")
         if body.schedules is not None and body.base_ver is not None and body.base_ver != old["cfg_ver"]:
             raise HTTPException(409, "These settings were changed by someone else in the meantime. "
                                      "The latest settings are shown now: check them and save again")

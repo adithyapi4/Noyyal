@@ -225,16 +225,21 @@ def save_push_token(con, user_id, token, now):
 
 MAX_REFRESH_TOKENS_PER_USER = 20
 # A used-up token is kept this long, so that using it again (a copy somebody took) is recognised.
-REFRESH_REUSE_KEEP_SEC = 3 * 86400
+REFRESH_REUSE_KEEP_SEC = 3 * 86400   # no longer used for deleting (used-up tokens are kept until they expire)
+MAX_USED_REFRESH_PER_USER = 3000     # about 30 days of refreshes every 30 minutes for two phones
 
 
 def trim_refresh_tokens(con, user_id):
-    """Tidy one user's tokens. Expired ones go first, then used-up ones that are no longer needed for reuse
-    detection. Then the user keeps their 20 newest CURRENT tokens (used-up ones do not take slots)."""
+    """Tidy one user's tokens. Expired ones go first. Used-up ones are KEPT until they expire (a copy used
+    days later must still be recognised as a reuse and not look like an unknown token), but at most
+    MAX_USED_REFRESH_PER_USER of them. Then the user keeps their 20 newest CURRENT tokens (used-up ones do not
+    take slots)."""
     now = int(time.time())
     con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?", (user_id, now))
-    con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at>0 AND rotated_at<?",
-                (user_id, now - REFRESH_REUSE_KEEP_SEC))
+    con.execute(
+        "DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at>0 AND token_hash NOT IN "
+        "(SELECT token_hash FROM refresh_tokens WHERE user_id=? AND rotated_at>0 ORDER BY rowid DESC LIMIT ?)",
+        (user_id, user_id, MAX_USED_REFRESH_PER_USER))
     con.execute(
         "DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at=0 AND token_hash NOT IN "
         "(SELECT token_hash FROM refresh_tokens WHERE user_id=? AND rotated_at=0 ORDER BY rowid DESC LIMIT ?)",
@@ -242,8 +247,7 @@ def trim_refresh_tokens(con, user_id):
 
 
 def purge_refresh_tokens(con, now):
-    con.execute("DELETE FROM refresh_tokens WHERE expires_at < ? OR (rotated_at>0 AND rotated_at<?)",
-                (int(now), int(now) - REFRESH_REUSE_KEEP_SEC))
+    con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(now),))
 
 
 def drop_family(con, family):

@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.50"
+#define FW_VERSION "1.0.51"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -978,9 +978,11 @@ void setupOta() {
   ArduinoOTA.onStart([]() {
     // Only a firmware image may be sent this way. A filesystem upload would overwrite settings.json and
     // config.json before the signature (checked at the end) could refuse it. NOT yet compiled or tried on a
-    // controller (1.0.50): see docs/08.
+    // controller (1.0.51): see docs/08.
     if (ArduinoOTA.getCommand() != U_FLASH) {
       Serial.println("Network update refused: only firmware images are accepted");
+      if (valveOn) closeValve("ota");      // recorded as what it really was, not charged at its planned length
+      relayWrite(false);
       ESP.restart();
       return;
     }

@@ -51,6 +51,7 @@ class Api {
       } catch (_) {}
     }
     signedIn.value = baseUrl != null && _refresh != null;
+    unawaited(retryPendingLogout());
   }
 
   Future<void> login(String url, String username, String password) async {
@@ -82,17 +83,41 @@ class Api {
   Future<void> logout({String? pushToken}) async {
     final token = _refresh;
     if (token != null && baseUrl != null) {
+      // Remember the sign-out first: if the server cannot be reached now, it is sent the next time the app
+      // starts with a connection (the refresh token would otherwise stay valid on the server).
       try {
-        // The push token goes along so the server also stops notifications for this phone, even if
-        // the separate "unregister" call could not get through.
-        await _send('POST', '/api/logout',
-            body: {'refresh_token': token, if (pushToken != null) 'push_token': pushToken},
-            auth: false);
-      } catch (_) {
-        // signing out locally is enough if the server is unreachable
-      }
+        await _storage.write(
+            key: 'pendingLogout',
+            value: jsonEncode({'url': baseUrl, 'refresh': token, if (pushToken != null) 'push': pushToken}));
+      } catch (_) {}
+      await retryPendingLogout();
     }
     await _clearSession();
+  }
+
+  /// Sends a sign-out that could not get through earlier (the push token goes along so the server also stops
+  /// notifications for this phone). Forgotten once the server has answered; kept while it cannot be reached.
+  Future<void> retryPendingLogout() async {
+    try {
+      final raw = await _storage.read(key: 'pendingLogout');
+      if (raw == null) return;
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      if (m['url'] != baseUrl) {
+        await _storage.delete(key: 'pendingLogout'); // another server now: nothing this app can do about it
+        return;
+      }
+      await _send('POST', '/api/logout',
+          body: {'refresh_token': m['refresh'], if (m['push'] != null) 'push_token': m['push']}, auth: false);
+      await _storage.delete(key: 'pendingLogout');
+    } on ApiException catch (e) {
+      if (e.status == 0) return; // the server could not be reached: it stays queued for the next start
+      // the server answered (for example "unknown token"): there is nothing left to retry
+      try {
+        await _storage.delete(key: 'pendingLogout');
+      } catch (_) {}
+    } catch (_) {
+      // no connection: it stays queued for the next start
+    }
   }
 
   Future<void> _clearSession() async {

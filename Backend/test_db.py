@@ -343,7 +343,26 @@ class Round11Db(Base):
             left = {r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")}
         self.assertEqual(len([x for x in left if x.startswith("live")]), db.MAX_REFRESH_TOKENS_PER_USER)
         self.assertEqual(len([x for x in left if x.startswith("used")]), 10)
-        self.assertNotIn("ancient", left)
+        self.assertIn("ancient", left)       # used up days ago, but not expired: a replay must still be recognised
+
+    def test_used_up_tokens_are_kept_until_they_expire_and_capped(self):
+        import time
+        now = int(time.time())
+        with db.connect() as con:
+            u = add_user(con, "eve")["id"]
+            con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, rotated_at) "
+                        "VALUES ('old_but_valid', ?, ?, 'f0', ?)", (u, now + 86400, now - 20 * 86400))
+            con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, rotated_at) "
+                        "VALUES ('expired', ?, ?, 'f0', ?)", (u, now - 10, now - 20 * 86400))
+            db.purge_refresh_tokens(con, now)
+            left = {r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")}
+            self.assertEqual(left, {"old_but_valid"})
+            for i in range(db.MAX_USED_REFRESH_PER_USER + 5):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, rotated_at) "
+                            "VALUES (?,?,?,?,?)", (f"u{i}", u, now + 86400, "f0", now - 60))
+            db.trim_refresh_tokens(con, u)
+            n = con.execute("SELECT COUNT(*) FROM refresh_tokens WHERE rotated_at>0").fetchone()[0]
+            self.assertEqual(n, db.MAX_USED_REFRESH_PER_USER)
 
     def test_old_database_gets_the_token_chain_columns(self):
         import sqlite3, tempfile, os

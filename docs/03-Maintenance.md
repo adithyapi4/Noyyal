@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.50","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.51","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.50 to 1.0.51:** **backend, and an app rebuild** (a sign-out without a connection is now sent later; the schedule editor refuses runs under 10 s). The firmware changes one line in the network-update refusal that is still **not compiled or tried on a controller** (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.51\Backend`. The health check should show `"version":"1.0.51"`.
 **Updating from 1.0.49 to 1.0.50:** **backend, and an app rebuild** (a sign-in can no longer outlive a password reset; the app handles a refresh racing a sign-out; a signed-out phone drops its notification registration even when offline). The firmware change (a network update may carry only a firmware image) has **not been compiled or tried on a controller**: leave the controllers as they are until someone can check them (docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.50\Backend`. The health check should show `"version":"1.0.50"`.
 **Updating from 1.0.48 to 1.0.49:** **backend only** (the app and the firmware change only their version number). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.49\Backend`. The health check should show `"version":"1.0.49"`.
 **Updating from 1.0.47 to 1.0.48:** **backend, and an app rebuild** (the app shows a Start that was not needed as a neutral "Already watering"; an old app still shows the right text, in the error colour). The firmware changes only its version number. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.48\Backend`. The health check should show `"version":"1.0.48"`.
@@ -706,7 +707,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 * **Passwords are used exactly as typed** (no Unicode normalisation). A non-ASCII password typed through a different keyboard or input method could encode differently and fail to match. Normalising now would break every existing non-ASCII password hash, so it is left alone: use ASCII characters for the admin password, or sign in with the same input method each time.
 
 **Signing out**
-* **Logout without a connection is local only.** The app forgets its session at once, but if the server cannot be reached the refresh token stays valid there (up to 90 days after the password sign-in). To end it for real, use "sign everyone out" in docs/07 (delete the `refresh_tokens` rows), or reset the user's password.
+* **A sign-out without a connection is sent later.** The app forgets its session at once and keeps the sign-out (refresh token and notification token) in its secure storage; it is sent the next time the app starts with a connection. Until then the refresh token stays valid on the server (up to 30 days, 90 from the password sign-in), and if the app is uninstalled first it is never sent: use "sign everyone out" in docs/07 (delete the `refresh_tokens` rows) or reset the user's password. Asking Google to drop the phone's notification registration (`deleteToken`) is tried as well, but it needs a connection too, so do not count on it offline.
 
 **Watering safety**
 * **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.

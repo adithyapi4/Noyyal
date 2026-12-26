@@ -110,8 +110,8 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
       return;
     }
     final sec = (minutes * 60).round();
-    if (sec < 1) {
-      setState(() => _error = 'Duration must be more than zero');
+    if (sec < 10) {
+      setState(() => _error = 'Duration must be at least 10 seconds (the same minimum as a manual run)');
       return;
     }
     if (sec > widget.maxRunSec) {

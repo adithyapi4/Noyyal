@@ -2138,5 +2138,40 @@ class Round37Tests(unittest.TestCase):
         self.assertNotIn("for command expiry (30 s)", self._read("..", "docs", "03-Maintenance.md"))
 
 
+class Round38Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_schedule_under_ten_seconds_is_named(self):
+        sched = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 9}]
+        with self.assertRaises(ValueError) as cm:
+            logic.validate_config(900, 330, sched, 10800)
+        self.assertIn("chedule", str(cm.exception))
+
+    def test_source_guards_1_0_51(self):
+        src = self._read("app.py")
+        self.assertIn("dur: int = Field(ge=1, le=logic.HARD_CEILING_SEC)", src)
+        self.assertIn('raise HTTPException(409, "This system is being removed")', src)
+        self.assertIn('logic.next_config_version(row["cfg_ver"], time.time())', src)
+        self.assertIn("valve_open_now = bool(_on) and", src)
+        a = src.index("def delete_device")
+        body = src[a:a + 700]
+        self.assertLess(body.index("confirm_admin("), body.rindex("row = get_device(user, dev_id)"))
+
+    def test_app_and_firmware_1_0_51(self):
+        api = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("pendingLogout", api)
+        self.assertIn("if (e.status == 0) return;", api)
+        self.assertIn("sec < 10", self._read("..", "App", "lib", "schedule_editor.dart"))
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        a = ino.index("ArduinoOTA.getCommand() != U_FLASH")
+        self.assertLess(ino.index('closeValve("ota")', a), ino.index("ESP.restart()", a))
+
+
 if __name__ == "__main__":
     unittest.main()

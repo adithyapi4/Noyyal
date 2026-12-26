@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.51
+**Backend, app, documentation and one more firmware line that is not yet tried** (from the review of 1.0.50).
+* **A copied refresh token is recognised however late it is used.** Used-up tokens were deleted after 3 days, so a copy used by a thief and then presented by the phone 4 days later looked like an unknown token (a plain 401, nothing logged) and the thief's session survived. Used-up tokens are now kept until they expire (at most 3000 per user), so the reuse is detected and the whole chain ends.
+* **Deleting a system can no longer leave it with its schedules.** The system is read after the admin password check (it used to be read before the slow check), the wipe's version is `next_config_version(...)` (always newer than anything saved meanwhile), and saving settings or republishing is refused (409 "This system is being removed") while a system is being deleted.
+* **A schedule shorter than 10 s now gets the named message** ("Schedule 2: duration ..."): the API field no longer rejects it first with a bare "greater than or equal to 10". The schedule editor in the app refuses it too. (The 1.0.50 note said the message named the schedule; it did not.)
+* **A sign-out without a connection is no longer lost.** The app stores the pending sign-out (refresh token and notification token) and sends it the next time it starts with a connection. The 1.0.50 note that `deleteToken()` works offline was a claim I could not test; it needs a connection to Google as well, so it is only a best effort and the docs say so.
+* **Stop merging uses the controller's state only while it is online** (an offline controller's last "valve on" no longer stops two Stops from being merged).
+* **Firmware (not compiled, not tried):** when a network update is refused, an open valve is closed through the normal path first, so that the run is recorded as it really was.
+* Docs: known limits and update note.
+
 ## 1.0.50
 **Backend, app, documentation and one firmware change that is not yet tried** (from the review of 1.0.49).
 * **A sign-in can no longer outlive a password reset.** The password check is slow; a reset that landed while it ran still got the old password a session (carrying the new token version, so the reset did not end it). The session is now issued only if the stored password is still the one that was verified (checked inside the same write transaction), otherwise "This password was changed just now. Sign in again" (401). The password-hash upgrade at sign-in and the password change (`/api/me/password`) are conditional on the same check, so neither can overwrite a reset (a change that loses answers 409). A refresh now takes the write lock before it reads its token, so a reset cannot slip in between reading the token and issuing the new one.

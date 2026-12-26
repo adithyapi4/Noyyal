@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.48"
+VERSION = "1.0.49"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -293,6 +293,7 @@ class Bridge:
         # A controller reports every 30 s and on every change. Someone holding one controller's MQTT password
         # could send thousands a second; beyond this many a minute the extra reports are dropped unread.
         self.report_limiter = logic.RateLimiter(max_events=120, window_sec=60, max_keys=2000)
+        self._skew_warned = {}          # system id -> when a clock-difference warning was last logged
         self.on_ack = None      # called with (id, entry) when a controller answers a command
         self.on_firmware = None # called with (id, old, new) when the reported firmware changes
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="garden-backend")
@@ -406,6 +407,15 @@ class Bridge:
             else:
                 reported = now          # a live report whose clock is off: it is from just now
             self.states[dev] = (state, reported)
+            if numeric and not msg.retain and 20 < abs(ts - now) < 300:
+                # The controller's clock and this computer's clock disagree: commands carry an expiry time, so
+                # a large difference makes Starts fail. Say so, at most once an hour per system.
+                if len(self._skew_warned) > 2000:
+                    self._skew_warned.clear()
+                if now - self._skew_warned.get(dev, 0) > 3600:
+                    self._skew_warned[dev] = now
+                    log.warning("Clock difference of %d s between %s and this computer: Starts may be refused "
+                                "(expired/bad). Check NTP on both.", int(ts - now), dev)
             old_fw, new_fw = self.fw_seen.get(dev), state.get("fw")
             if new_fw:
                 self.fw_seen[dev] = new_fw
@@ -1103,7 +1113,7 @@ def refresh(body: RefreshIn, request: Request):
             # A token that was already used up is being used again, after the short grace period. Either a
             # copy was taken, or this phone is replaying an old one: end this chain. The thief and the phone
             # both lose it (the owner just signs in again); other phones' chains are not touched.
-            db.drop_family(con, row["family"])
+            db.drop_family(con, row["family"] or token_hash)
             # A copied token is a security event: stop this user's notifications too (their phones register
             # again the next time the app is opened).
             db.remove_all_push_tokens(con, row["user_id"])
@@ -1340,7 +1350,11 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
     else:
         duration = None
         last = _stop_sent.get(dev_id)
-        if last and time.monotonic() - last[0] < STOP_COALESCE_SEC:
+        st_now, _on, _rep = bridge.snapshot(dev_id)
+        valve_open_now = isinstance(st_now, dict) and st_now.get("valve") == "on"
+        # Only coalesce while the valve is reported closed: if it is open (a schedule may have started in that
+        # second) this Stop is a new one and must be sent.
+        if last and not valve_open_now and time.monotonic() - last[0] < STOP_COALESCE_SEC:
             # The same Stop is already on its way: answer with it (the app follows its id), do not publish again.
             return {"sent": True, "command": {"cmd": "off", "id": last[1]}, "command_id": last[1]}
         payload = {"cmd": "off"}          # always allowed: even if it looks offline, and with no request budget

@@ -47,6 +47,8 @@ sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-ba
 
 From now on, installs and updates use the lock: `pip install --require-hashes -r requirements.lock` (docs/03 does the same). `pip`, `pip-audit` and `httpx` in the commands here are installed unpinned, as root, into the same environment; they are tools for the checks and are not used by the service. If you want to be strict, install them only when you run the checks and remove them afterwards (`pip uninstall httpx pip-audit`).
 
+**Firmware signature check on the server (recommended):** put the *public* signing key on the server (it is not secret, docs/07) and name it in `/etc/garden/backend.env` or your shell: `GARDEN_SIGN_PUBKEY=/etc/garden/public.key`. `noyyal-admin flash` then refuses an image signed with the wrong key before the upload starts. Without it the mistake shows only at the end of the upload, which uses up the controller's single update window; it then has to restart before the next try (the `restarting` answer).
+
 Check the libraries for known problems: `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock`.
 
 Run the tests. They should end with `OK`. (The test client (`httpx`, or `httpx2` if the pinned Starlette asks for that: the warning in the test output names it) is only needed for `test_api.py`, which tests the whole sign-in and settings API against a temporary database;
@@ -170,7 +172,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.48","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.49","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

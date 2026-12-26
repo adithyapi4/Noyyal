@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.48","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.49","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.48 to 1.0.49:** **backend only** (the app and the firmware change only their version number). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.49\Backend`. The health check should show `"version":"1.0.49"`.
 **Updating from 1.0.47 to 1.0.48:** **backend, and an app rebuild** (the app shows a Start that was not needed as a neutral "Already watering"; an old app still shows the right text, in the error colour). The firmware changes only its version number. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.48\Backend`. The health check should show `"version":"1.0.48"`.
 **Updating from 1.0.46 to 1.0.47:** **backend only** (the firmware and the app only change their version number; there is nothing to flash or rebuild). Same steps as the next section below ("Updating from 1.0.45 to 1.0.46"), with the folder `Noyyal-1.0.47\Backend`. The health check should show `"version":"1.0.47"`.
 **Updating from 1.0.45 to 1.0.46 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend, and a firmware flash for the save hardening.** No app rebuild. The backend part (deleting an online system no longer restores its schedules) matters most and can go first. The firmware part makes a failed save to flash visible and retried, and keeps a copy of the previous file; flash it when you are next at the controllers (docs/05 or docs/06), then run the two new checks in docs/08.
@@ -700,6 +701,9 @@ Things that were looked at, understood and deliberately left as they are, with t
 **Other services on the same computer**
 * **Loopback-only is not a wall against a compromised local service.** The backend (port 8765) and the broker's local listener only accept connections from the same computer, so nothing outside can reach them directly, but a service on that computer that gets taken over can. FreePBX (a large, frequently attacked web application) is the realistic example. Keep FreePBX's web and SIP ports off the public internet (or in a container or on another machine), keep it updated, and treat the garden backend as only as safe as the rest of that server. The sign-in brakes, the admin confirmation and the controller's own limits still apply to anything that reaches the API.
 
+**Passwords and Unicode**
+* **Passwords are used exactly as typed** (no Unicode normalisation). A non-ASCII password typed through a different keyboard or input method could encode differently and fail to match. Normalising now would break every existing non-ASCII password hash, so it is left alone: use ASCII characters for the admin password, or sign in with the same input method each time.
+
 **Signing out**
 * **Logout without a connection is local only.** The app forgets its session at once, but if the server cannot be reached the refresh token stays valid there (up to 90 days after the password sign-in). To end it for real, use "sign everyone out" in docs/07 (delete the `refresh_tokens` rows), or reset the user's password.
 
@@ -714,7 +718,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 
 **Sign-in and sessions**
 * **The sign-in brakes can lock the owner out of a *new* address.** After 10 wrong passwords for a name (15 minutes) or 60 failed sign-ins from anywhere (10 minutes, extended while refused attempts keep coming, one hour at most), only addresses that signed in during the last 30 days may try. Phones that are already signed in and known addresses are not affected; `sudo systemctl restart garden-backend` clears the brakes.
-* **Five wrong passwords block an address for 24 hours,** and that includes wrong passwords typed into the "Your own password" confirmation dialogs (a 12-character password mistyped five times on a phone keyboard blocks your own home address; new sign-ins from it are then refused, existing sessions keep working). Everyone behind one carrier address (CGNAT) shares the block. Refreshing an existing session is not affected; `noyyal-admin unblock` lifts it. Counting confirmations is deliberate: a stolen admin token is exactly what it protects against.
+* **Five wrong passwords block an address for 24 hours,** and that includes wrong passwords typed into the "Your own password" confirmation dialogs (a 12-character password mistyped five times on a phone keyboard blocks your own home address; new sign-ins from it are then refused, and so is every admin action that asks for your own password and changing your own password, even with the right password; watering, status and schedule calls of existing sessions keep working). Everyone behind one carrier address (CGNAT) shares the block. Refreshing an existing session is not affected; `noyyal-admin unblock` lifts it. Counting confirmations is deliberate: a stolen admin token is exactly what it protects against.
 * **Admin password confirmations share one counter** with "change my password". Someone holding a stolen admin token (30 minutes) could lock those confirmations for 15 minutes.
 * **A lost refresh answer is forgiven later** (1.0.40), for 24 hours (1.0.45): a used-up token is accepted again if it was used less than 24 hours ago, is the last one used up, the token it produced was never used and it was never used twice. A copied old token can win only once; the phone's next refresh then raises the alarm. The address that redeems such a late retry is not recorded as a known address. Tying it to an address would break the case it fixes (a phone retrying on a different network). A phone that is offline for more than a day after a lost answer simply signs in again.
 * **The 120-second refresh grace** (a phone whose answer got lost may ask again) stays as it is.

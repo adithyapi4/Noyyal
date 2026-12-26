@@ -1814,7 +1814,7 @@ class Round30Tests(unittest.TestCase):
 
     def test_token_reuse_removes_the_users_push_tokens(self):
         src = self._read("app.py")
-        block = src.split("db.drop_family(con, row[\"family\"])")[1].split("reused = ")[0]
+        block = src.split('db.drop_family(con, row["family"] or token_hash)')[1].split("reused = ")[0]
         self.assertIn('db.remove_all_push_tokens(con, row["user_id"])', block)
 
     def test_docs_do_not_put_passwords_on_a_command_line(self):
@@ -2058,6 +2058,47 @@ class Round35Tests(unittest.TestCase):
 
     def test_noop_is_in_the_api_docs(self):
         self.assertIn("`noop`", self._read("..", "docs", "04-API.md"))
+
+
+class Round36Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_command_expiry_is_balanced_against_the_firmware_window(self):
+        self.assertEqual(logic.CMD_TTL_SEC, 60)
+        self.assertLessEqual(logic.CMD_TTL_SEC, 120)
+
+    def test_drop_family_ignores_an_empty_family(self):
+        import tempfile, os
+        import db
+        with tempfile.TemporaryDirectory() as d:
+            db.DB_PATH = os.path.join(d, "t.db")
+            db.init()
+            with db.connect() as con:
+                con.execute("INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES ('u','x',0,0)")
+                uid = con.execute("SELECT id FROM users").fetchone()[0]
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, session_start) "
+                            "VALUES ('h', ?, 9999999999, '', 0)", (uid,))
+                self.assertEqual(db.drop_family(con, ""), 0)
+                self.assertEqual(db.drop_family(con, None), 0)
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM refresh_tokens").fetchone()[0], 1)
+
+    def test_source_guards(self):
+        src = self._read("app.py")
+        self.assertIn('db.drop_family(con, row["family"] or token_hash)', src)
+        self.assertIn("not valve_open_now and time.monotonic() - last[0] < STOP_COALESCE_SEC", src)
+        self.assertIn("Clock difference of", src)
+
+    def test_docs_describe_the_address_block_and_the_pubkey(self):
+        self.assertIn("also for every action that asks for the admin's own password",
+                      self._read("..", "docs", "04-API.md"))
+        self.assertIn("GARDEN_SIGN_PUBKEY", self._read("..", "docs", "01-Initial-Deployment.md"))
+        self.assertNotIn("-P <the backend MQTT password>", self._read("..", "docs", "08-Test-Checklist.md"))
 
 
 if __name__ == "__main__":

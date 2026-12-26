@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.49
+**Backend and documentation** (from the review of 1.0.48). App and firmware: version number only.
+* **A Stop can no longer be swallowed by the 1-second coalescing.** A Stop within a second of the previous one got the old command's id back and was not sent. If a schedule opened the valve in that second, the second Stop was lost. Now two Stops are merged only while the valve is reported closed.
+* **Commands now expire after 60 s instead of 30 s.** The firmware refuses a Start whose expiry is past its own clock (`expired`) or more than 120 s ahead of it (`bad`), so with 30 s the clocks could differ by 30 s one way and 90 s the other; with 60 s it is 60 s both ways. Commands are never retained, so the longer window adds no replay risk. A controller clock that differs from the server's by more than 20 s is now logged as a warning (at most once an hour per system).
+* **Refresh-token reuse can only end its own chain.** `drop_family` ignores an empty family (it would have ended every user's legacy tokens), and the reuse branch uses `family or token_hash` like every other call site. Not reachable today (the migration fills the family); now it cannot be.
+* **Docs:** an address block also refuses admin confirmations and changing your own password (docs/03, docs/04; `noyyal-admin unblock`); docs/08's heap check uses `noyyal-admin status` instead of a password on a command line; docs/01 describes `GARDEN_SIGN_PUBKEY` (wrong-key images are refused before the upload); docs/02 says to restrict the Firebase API key to the package and the signing SHA-1; known limits: passwords are used as typed (no Unicode normalisation, because it would break existing hashes).
+* Looked at and left alone: exempting confirmations from the address block (a stolen token plus guesses at the admin password is exactly what the block is for); the `mosquitto_sub -P` lines in the docs/08 isolation checks (test-only, already documented as visible in `ps`).
+
 ## 1.0.48
 **Backend, app (one line) and documentation** (from the review of 1.0.47). Firmware: version number only.
 * **A flood of Stops can no longer use up the Start history, or the reverse.** The 1.0.47 limit of 120 `valve_command` log lines an hour per system is now 60 for Starts and 60 for Stops, counted separately. Past the limit the commands are still carried out and only the log lines are left out, and one summary line ("N more Start/Stop commands were not listed individually") is written when the hour ends or at the next cleanup. Stop is still never limited or delayed.

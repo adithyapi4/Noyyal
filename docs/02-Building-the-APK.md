@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.48+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.49+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -99,6 +99,8 @@ Skip this section if you do not want notifications; the app works without it, an
    | `project_info` > `project_number` | `firebaseSenderId` |
    | `client[0]` > `client_info` > `mobilesdk_app_id` | `firebaseAppId` |
    | `client[0]` > `api_key[0]` > `current_key` | `firebaseApiKey` |
+
+   The `api_key` is not a secret, but restrict it so that nobody can spend your quota: in Google Cloud console > APIs & Services > Credentials, open the key and set **Application restrictions** to *Android apps* with the package name `com.example.noyyal` and the SHA-1 of your signing key (`keytool -list -v -keystore <your keystore>`).
 
 4. Project settings > **Service accounts** > **Generate new private key**. This second JSON belongs on the **server**
    (docs/07, "Firebase"). Never put it in the app or in this folder.
@@ -196,7 +198,7 @@ cannot be installed over the old app.
    Leave alone: the whole `android\` folder (signing setup, `key.properties`, `google-services.json`), the keystore file, and `pubspec.yaml`
    except for step 3. The package's `App\android-res` folder only matters for a brand new project (section 3); an existing project
    already has those files.
-3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.48+5`. The number after `+`
+3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.49+5`. The number after `+`
    must be higher than the one you built last time (the part before it is just the name shown in the app).
 4. Build:
    ```powershell

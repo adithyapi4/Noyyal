@@ -248,6 +248,8 @@ def purge_refresh_tokens(con, now):
 
 def drop_family(con, family):
     """End one phone's whole chain of tokens (sign-out, or a used-up token was used again)."""
+    if not family:                      # never "WHERE family=''": that would end every legacy token of every user
+        return 0
     return con.execute("DELETE FROM refresh_tokens WHERE family=?", (family,)).rowcount
 
 

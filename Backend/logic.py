@@ -33,7 +33,8 @@ MIN_MAX_DAILY_SEC = 60
 MAX_MAX_DAILY_SEC = 6 * 3600
 
 ACK_TIMEOUT_SEC = 20             # no acknowledgement after this long = "no answer"
-CMD_TTL_SEC = 30                 # a command must reach the controller within this time
+CMD_TTL_SEC = 60                 # a command must reach the controller within this time (the firmware accepts an
+                                 # expiry up to 120 s ahead of its own clock, so clocks may differ by about 60 s)
 COMMAND_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 DEVICE_ID_RE = re.compile(r"^g[0-9a-f]{8}$")

@@ -91,8 +91,20 @@ grep -n bind_interface /etc/mosquitto/conf.d/garden.conf   # must show the line 
 # after Mosquitto has been (re)started in step 3e: sudo ss -ltnp | grep 8883   # must show <LAN address>:8883, never *:8883 or 0.0.0.0:8883
 ```
 
-If that card does not come up before Mosquitto starts after a reboot, Mosquitto will not start; then check
-`sudo journalctl -u mosquitto -n 20`. Servers with a fixed LAN address can use `listener 8883 <that address>` instead.
+If that card does not come up before Mosquitto starts after a reboot, Mosquitto exits with "Interface ... does not
+support IPv4 configuration" and, without the next step, stays down for good (the controllers keep watering from their
+stored schedules but nothing reaches the app). **Install this small drop-in now** (it waits for the network and keeps
+retrying every 5 s):
+
+```bash
+sudo mkdir -p /etc/systemd/system/mosquitto.service.d
+sudo cp /opt/garden-backend/deploy/mosquitto-wait-for-network.conf /etc/systemd/system/mosquitto.service.d/wait-for-network.conf
+sudo systemctl daemon-reload && sudo systemctl restart mosquitto
+systemctl show mosquitto -p Restart -p RestartUSec      # expect Restart=on-failure and RestartUSec=5s
+```
+
+If Mosquitto still does not start, check `sudo journalctl -u mosquitto -n 20` and `sudo tail -5 /var/log/mosquitto/mosquitto.log`.
+Servers with a fixed LAN address can use `listener 8883 <that address>` instead.
 
 The two ports have separate logins (`per_listener_settings true`): `backend` exists only in `passwd-backend` for port 1883, the controllers only in `passwd` for port 8883. If Mosquitto will not start with an empty `passwd`, check `sudo journalctl -u mosquitto -n 20`; it should simply have no users until you add a system.
 
@@ -154,7 +166,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.29","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.30","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

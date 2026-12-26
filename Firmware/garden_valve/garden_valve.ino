@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.29"
+#define FW_VERSION "1.0.30"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -189,7 +189,7 @@ uint8_t nRuns = 0;
 // The ESP8266 keeps its RTC user memory through crashes, watchdog resets, the reset button and update
 // reboots (not through a power cut). Without this a crash or brownout loop started every boot with an
 // empty budget. Time while the board is down counts as zero, so the budget is never too generous.
-const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.29: an older copy is ignored once)
+const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.30: an older copy is ignored once)
 const uint32_t RTC_BLOCK = 0;                // first 4-byte block of the user area (it has 128)
 uint32_t pendingSec = 0;                     // > 0 while the valve is open: the planned length of that run
 
@@ -396,6 +396,7 @@ void applyConfigJson(JsonVariantConst d) {
 
   int tz = d["tzMin"] | cfg.tzMin;
   if (tz >= -720 && tz <= 840) cfg.tzMin = tz;
+  else { allValid = false; Serial.println("tzMin out of range, ignored"); }
 
   if (!d["catchUp"].isNull()) cfg.catchUp = d["catchUp"] | false;
 
@@ -404,7 +405,7 @@ void applyConfigJson(JsonVariantConst d) {
     for (int i = 0; i < 3; i++) cfg.s[i] = Schedule();
     int i = 0;
     for (JsonObjectConst o : arr) {
-      if (i >= 3) break;
+      if (i >= 3) { allValid = false; Serial.println("More than 3 schedules: the rest are ignored"); break; }
       Schedule &s = cfg.s[i++];
       int days = o["days"] | 0;
       int h    = o["h"]    | 0;
@@ -730,10 +731,14 @@ void startWifi(bool forcePortal) {
     delay(500);
     ESP.restart();
   }
+  // Save whenever the entries differ from what was loaded. Relying on the Wi-Fi "saved" callback alone loses the
+  // values when only the Setup page was submitted (they would work until the next restart, then be gone).
+  bool changed = strcmp(settings.server, pSrv.getValue()) != 0 || strcmp(settings.devId, pId.getValue()) != 0 ||
+                 pPw.getValue()[0] != '\0';
   strlcpy(settings.server, pSrv.getValue(),  sizeof(settings.server));
   strlcpy(settings.devId,  pId.getValue(),   sizeof(settings.devId));
   if (pPw.getValue()[0] != '\0') strlcpy(settings.pass, pPw.getValue(), sizeof(settings.pass));
-  if (shouldSaveSettings) saveSettings();
+  if (shouldSaveSettings || changed) saveSettings();
 }
 
 // ------------------------------------------------------------

@@ -661,6 +661,43 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round17Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_setup_page_changes_are_saved(self):
+        src = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        wifi = src.split("void startWifi")[1].split("// Network updates")[0]
+        self.assertIn("if (shouldSaveSettings || changed) saveSettings();", wifi)
+        self.assertIn("strcmp(settings.server, pSrv.getValue()) != 0", wifi)
+        self.assertIn("pPw.getValue()[0] != '\\0';", wifi)
+
+    def test_every_rejected_part_keeps_the_old_settings_version(self):
+        src = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
+        self.assertEqual(fn.count("allValid = false;"), 5)   # max run, max daily, tz, a 4th schedule, a bad interval
+
+    def test_mosquitto_waits_for_the_network_and_keeps_trying(self):
+        text = self._read("deploy", "mosquitto-wait-for-network.conf")
+        for line in ("After=network-online.target", "Wants=network-online.target", "StartLimitIntervalSec=0",
+                     "Restart=on-failure", "RestartSec=5"):
+            self.assertIn(line, text)
+        doc = self._read("..", "docs", "01-Initial-Deployment.md")
+        self.assertIn("mosquitto-wait-for-network.conf", doc)
+
+    def test_the_header_and_the_cleanup_are_in_the_backend(self):
+        src = self._read("app.py")
+        self.assertIn('response.headers["Cache-Control"] = "no-store"', src)
+        self.assertIn('broker_user("del", dev_id)', src)
+        self.assertIn("second_use", src)
+        self.assertIn("2 more minutes", self._read("..", "docs", "04-API.md"))
+
+
 class Round16Tests(unittest.TestCase):
     def test_weak_passwords_the_review_found_are_refused(self):
         for pw in ("pa55w0rd1234", "1q2w3e4r5t6y", "Abcdefabcdef", "correcthorse1", "P@ssw0rd2024!", "Qazwsxedc1234"):
@@ -738,7 +775,7 @@ class Round15Tests(unittest.TestCase):
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
         self.assertIn("if (newVer && allValid) cfg.ver = newVer;", fn)
         self.assertNotIn("if (newVer) cfg.ver = newVer;", fn)
-        self.assertEqual(fn.count("allValid = false;"), 3)     # max run, max daily, invalid interval
+        self.assertEqual(fn.count("allValid = false;"), 5)     # max run, max daily, tz, a 4th schedule, invalid interval
 
     def test_a_stop_has_room_next_to_slow_requests(self):
         import os

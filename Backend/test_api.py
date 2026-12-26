@@ -205,6 +205,48 @@ class ApiTests(unittest.TestCase):
             con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)
 
+    def test_a_second_use_inside_the_grace_period_retires_the_first_answer(self):
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        first = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]     # the phone
+        second = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]    # a copy, 1 s later
+        self.assertNotEqual(first, second)
+        with db.connect() as con:                    # time passes: the retired one is no longer in its grace period
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(first),))
+        # the phone uses what it was given: caught, and the whole chain ends (the copy loses its session too)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": first}).status_code, 401)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": second}).status_code, 401)
+        with db.connect() as con:
+            self.assertIn("token_reuse", [r["action"] for r in con.execute("SELECT action FROM audit")])
+
+    def test_a_lost_answer_retried_still_leaves_one_working_token(self):
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        self.c.post("/api/refresh", json={"refresh_token": rt})                                       # answer lost
+        retry = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]
+        again = self.c.post("/api/refresh", json={"refresh_token": retry})
+        self.assertEqual(again.status_code, 200)
+
+    def test_api_answers_are_never_cached(self):
+        r = self.login("alice")
+        self.assertEqual(r.headers.get("cache-control"), "no-store")
+
+    def test_a_failed_add_leaves_no_broker_login_behind(self):
+        h, _ = self.auth("admin")
+        calls = []
+        def helper(action, *args, **kwargs):
+            calls.append(action)
+            if action == "add":
+                raise appmod.HTTPException(502, "Could not update broker credentials")
+        old = appmod.broker_user.side_effect
+        appmod.broker_user.side_effect = helper
+        try:
+            r = self.c.post("/api/devices", headers=h, json={"name": "Lawn"})
+        finally:
+            appmod.broker_user.side_effect = old
+        self.assertEqual(r.status_code, 502)
+        self.assertEqual(calls, ["add", "del"])
+
     def test_changing_the_password_removes_push_tokens(self):
         h, _ = self.auth("alice")
         self.c.post("/api/push-token", headers=h, json={"token": "t" * 30})

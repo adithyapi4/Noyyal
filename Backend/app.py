@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.29"
+VERSION = "1.0.30"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -715,6 +715,15 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def _no_store(request, call_next):
+    """Tokens, a controller's password and the activity log must never be kept by a cache or a proxy."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request, exc):
     """FastAPI's own 422 answer echoes the rejected input back, and a lone surrogate in it (\\ud800 in a JSON
@@ -979,7 +988,8 @@ def refresh(body: RefreshIn, request: Request):
         else:
             # Rotate: the used token stays usable for REFRESH_GRACE_SEC more seconds, so that a phone whose
             # answer got lost on a weak connection can ask again instead of being signed out.
-            if not row["rotated_at"] and con.execute(
+            second_use = bool(row["rotated_at"])
+            if not second_use and con.execute(
                     "UPDATE refresh_tokens SET rotated_at=? WHERE token_hash=? AND rotated_at=0",
                     (int(now), token_hash)).rowcount != 1:
                 # Another request with the same token won the race a moment ago. That is exactly what the
@@ -988,6 +998,14 @@ def refresh(body: RefreshIn, request: Request):
                                     (token_hash,)).fetchone()
                 if not again or not again["rotated_at"] or now - again["rotated_at"] > REFRESH_GRACE_SEC:
                     raise HTTPException(401, "Session expired")
+                second_use = True
+            if second_use:
+                # The same token is used a second time inside the grace period: a retry after a lost answer,
+                # or a copy. Whatever the FIRST use was given is retired now (it stays valid only for the
+                # grace period). So the two users cannot carry on side by side: whoever holds the retired one
+                # presents it later and is caught by the reuse check above, which ends the whole chain.
+                con.execute("UPDATE refresh_tokens SET rotated_at=? WHERE family=? AND rotated_at=0",
+                            (int(now), row["family"] or token_hash))
             try:
                 tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
                                       row["session_start"] or int(now))
@@ -1091,7 +1109,14 @@ def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
         if con.execute("SELECT 1 FROM devices WHERE id=?", (dev_id,)).fetchone():
             raise HTTPException(500, "Please try again")   # id clash; practically never
     password = logic.new_device_password()
-    broker_user("add", dev_id, password)
+    try:
+        broker_user("add", dev_id, password)
+    except HTTPException:
+        try:                         # the helper may have finished just after our time limit: leave no login behind
+            broker_user("del", dev_id)
+        except HTTPException:
+            pass
+        raise
     try:
         with db.connect() as con:
             con.execute(

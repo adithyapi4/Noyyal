@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.30
+**Backend, firmware and a Mosquitto drop-in** (from the review of 1.0.29 and a real outage on 6 Dec). The app is unchanged.
+* **Mosquitto now survives a reboot.** After the Sunday upgrade-and-reboot the broker started 4 s after power-up, before the LAN card had its address, exited with "Interface enp4s0 does not support IPv4 configuration", and systemd gave up after 5 tries in one second. Nothing reached the app (both systems showed "Waiting for the system") and no notices were sent until it was started by hand. New `deploy/mosquitto-wait-for-network.conf` waits for the network and retries every 5 s without limit. Installed in docs/01 step 3b; update steps in docs/03.
+* **Setup-page changes are saved.** The controller saved its server, ID and password only when the Wi-Fi page reported "saved". Submitting only the Setup page (the usual way to fix an `rc=5`) kept the values until the next restart and then lost them. It now saves whenever the entries differ from what was loaded.
+* **A copied refresh token can no longer carry on beside the phone** (backend). A token used a second time within its 2-minute grace now retires what the first use was given, so the two cannot run side by side: whoever holds the retired token is caught the next time it is used and the whole chain ends. A phone retrying after a lost answer is not affected.
+* **`Cache-Control: no-store` on every `/api` answer** (sign-in, refresh and the one that shows a controller's password).
+* **A failed "add system" leaves no broker login behind** if the helper finished just after its time limit.
+* **Firmware consistency:** an out-of-range `tzMin` and more than three schedules now also keep the old settings version (the app shows "not applied"), like every other rejected field.
+* docs/04: the refresh grace is 2 minutes (it said 30 seconds).
+* Looked at and left alone: a proxy limiting Funnel to non-admin endpoints (the app's admin screens use that address), systemd hardening (brings back the `NoNewPrivileges` problem), secrets in the ESP8266's flash (inherent; `rotate-password` is the answer), FreePBX sharing the host.
+* Tests: the new firmware rules, the refresh fork, the header, the cleanup, and the drop-in file.
+
 ## 1.0.29
 **Backend only** (from the review of 1.0.28). No firmware or app change.
 * **A status report with a nonsense signal strength is kept.** The ESP8266 reports +31 as its signal strength while Wi-Fi is down, and the whole report used to be thrown away, leaving the app with stale state. Now only that one field is dropped. Every other bad field still rejects the report.

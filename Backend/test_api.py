@@ -53,9 +53,9 @@ class ApiTests(unittest.TestCase):
         appmod.throttle = logic.LoginThrottle()
         appmod.pw_throttle = logic.LoginThrottle()
         appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
-        appmod.stop_limiter = logic.RateLimiter(max_events=60, window_sec=60, max_keys=500)
         appmod.refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)
         appmod._stop_audited.clear()
+        appmod._stop_sent.clear()
         appmod.broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
         appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)
         appmod.ip_fails = logic.FailCounter(max_fails=appmod.IP_FAIL_MAX, window_sec=24 * 3600)
@@ -395,6 +395,41 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 429)
         r = self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"})
         self.assertEqual(r.status_code, 200, r.text)
+
+    def test_a_hundred_stops_are_never_refused_and_do_not_flood_the_broker(self):
+        dev, h = self.make_system()
+        sent_before = appmod.bridge.send_command.call_count
+        ids = set()
+        for _ in range(100):
+            r = self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"})
+            self.assertEqual(r.status_code, 200, r.text)
+            ids.add(r.json()["command_id"])
+        self.assertEqual(len(ids), 1)                                           # the burst is one Stop
+        self.assertEqual(appmod.bridge.send_command.call_count - sent_before, 1)
+
+    def test_a_stop_a_moment_later_is_published_again(self):
+        dev, h = self.make_system()
+        first = self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"}).json()["command_id"]
+        appmod._stop_sent[dev] = (appmod._stop_sent[dev][0] - 5, first)      # five seconds pass
+        second = self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"}).json()["command_id"]
+        self.assertNotEqual(first, second)
+
+    def test_a_failed_stop_publish_can_be_retried_at_once(self):
+        dev, h = self.make_system()
+        appmod.bridge.send_command.return_value = False
+        try:
+            self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"}).status_code, 503)
+        finally:
+            appmod.bridge.send_command.return_value = True
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"}).status_code, 200)
+
+    def test_an_unknown_system_costs_no_start_budget(self):
+        dev, h = self.make_system()
+        for _ in range(40):
+            self.assertEqual(self.c.post("/api/devices/gdeadbeef/valve", headers=h,
+                                         json={"action": "on", "duration_sec": 60}).status_code, 404)
+        self.assertNotEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h,
+                                        json={"action": "on", "duration_sec": 60}).status_code, 429)
 
     def test_new_password_must_differ_from_the_old_one(self):
         h, _ = self.auth("alice")

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.33
+**Backend and app** (from the review of 1.0.32). No firmware change.
+* **A Stop is never refused.** Stop had its own allowance of 60 a minute per user, shared by all systems, so a looping client on the owner's account could make the owner's Stop answer 429. Stop now has no request budget at all. To keep a looping client from flooding the broker, a Stop for a system that already had one published less than a second ago is answered with that Stop's id instead of being published again, and a Stop whose publish failed can be retried at once. The README said "never refused"; it is now true.
+* **Access is checked before any budget is charged.** A Start for a system you cannot see, or one that does not exist, no longer uses up your 30 Starts a minute.
+* **A reported config version more than an hour ahead of the clock is ignored** (it was a day). Versions are the clock at the time of the save plus a few for saves within one second, so an hour is plenty.
+* App: the server address must be `https://host[:port]` only (no user name, path, query or fragment). A schedule save refused because of the first-day range now adds "Check that your phone's date and time are correct".
+* Docs: the portal button is `PORTAL_PIN` in `device_config.h` (docs/06 and docs/08 said D5).
+* Looked at and left alone: the shared-address sign-in block and the offline-controller delete (documented trade-offs), the broker's default `bind_interface` (docs/01 turns it on, docs/08 checks it), anti-rollback for signed images, the setup password inside the image.
+
 ## 1.0.32
 **Backend and firmware** (from the review of 1.0.31). The app's delete warning already told you about an offline controller, so the app is unchanged in behaviour.
 * **Start is refused for a controller that only looks online.** `valve()` still checked the raw broker flag, so a controller that had lost power or a crashed broker's retained "online" message let a Start through (it failed safe after 20 s, but it contradicted 1.0.31). It now uses the same rule as the app's status: online only while the last report is under 90 s old; "waiting" if nothing has been heard since the backend started.

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.32","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.33","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -185,6 +185,20 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.32 to 1.0.33:** **backend and app** (no firmware change: nothing to flash).
+1. Backend (on the server):
+   ```bash
+   scp Backend/app.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.33"
+   ```
+   The tests should end in `OK`. This release changes the Stop path, and the API tests for it can only run on the server, so if one fails send me the traceback and leave the service stopped.
+2. App (optional): copy `App/lib` over yours and rebuild (docs/02 step 8a). The server address field now accepts only `name.ts.net:8443` or `https://name.ts.net:8443` (no path, user name, query or fragment).
+3. Check: press Stop in the app several times in a row: every press answers "sent", none is refused. Pressing Start on a system you cannot see (or one that does not exist) no longer uses up your Start allowance.
+
 **Updating from 1.0.31 to 1.0.32:** **backend, firmware and the app** (the app change is only a clearer delete warning that was already there, so the app does not need to be rebuilt).
 1. Backend (on the server):
    ```bash

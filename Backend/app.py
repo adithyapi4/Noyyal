@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.32"
+VERSION = "1.0.33"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -57,9 +57,11 @@ dropped_events = {}                             # system id -> watering events n
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
 # A signed-in user may send at most this many Start/Stop/settings requests per minute.
 user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
-# Stop is never held back by the budget above (a looping client must not be able to make the owner's Stop
-# button fail). It has its own, much larger allowance, only so that nobody can flood the broker with it.
-stop_limiter = logic.RateLimiter(max_events=60, window_sec=60, max_keys=500)
+# Stop is never refused: it has no request budget at all (a looping client must not be able to make the owner's
+# Stop button fail). So that nobody can flood the broker with it, a Stop for a system that already had one
+# published less than STOP_COALESCE_SEC ago is answered with that Stop's id instead of being published again.
+STOP_COALESCE_SEC = 1.0
+_stop_sent = {}         # system id -> (monotonic time, command id) of the last Stop that was published
 _stop_audited = {}      # system id -> when its last Stop was written to the activity log
 
 
@@ -582,9 +584,10 @@ def _heal_config_version(dev, state):
     try:
         v = state.get("cfgVer")
         # A reported version far ahead of the clock-based numbering cannot be genuine: following it would
-        # push the next saves toward 2^32, which the controller cannot hold. Ignore it (a day of margin).
+        # push the next saves toward 2^32, which the controller cannot hold. Ignore it (an hour of margin:
+        # versions are the clock at the time of the save, plus a few when several saves land in one second).
         if (not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32 - 1
-                or v > time.time() + 86400):
+                or v > time.time() + 3600):
             return
         # A controller reports every few seconds; someone holding one controller's password could send
         # these in a flood. Compare with the database at most once every 5 s per system.
@@ -1178,12 +1181,9 @@ def delete_device(dev_id: str, user=Depends(require_admin)):
 
 @app.post("/api/devices/{dev_id}/valve")
 def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
+    row = get_device(user, dev_id)                  # access first: an unknown or hidden system costs no budget
     if body.action == "on":
         rate_limit_user(user)
-    elif not stop_limiter.allow(user["id"]):
-        raise HTTPException(429, "Too many requests. Wait a moment and try again")
-    row = get_device(user, dev_id)
-    if body.action == "on":
         # The same rule the app shows: online only while the last report is fresh (a retained "online" message
         # outlives a controller that lost power or a broker that crashed).
         state, online_msg, reported_at = bridge.snapshot(dev_id)
@@ -1202,7 +1202,11 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
         payload = {"cmd": "on", "duration": duration}
     else:
         duration = None
-        payload = {"cmd": "off"}          # always allowed: even if it looks offline, and past the Start/settings budget
+        last = _stop_sent.get(dev_id)
+        if last and time.monotonic() - last[0] < STOP_COALESCE_SEC:
+            # The same Stop is already on its way: answer with it (the app follows its id), do not publish again.
+            return {"sent": True, "command": {"cmd": "off", "id": last[1]}, "command_id": last[1]}
+        payload = {"cmd": "off"}          # always allowed: even if it looks offline, and with no request budget
     # Every command carries an id (the controller echoes it in its answer) and an expiry time
     # (a controller that gets it late ignores it).
     cid = logic.new_command_id()
@@ -1223,6 +1227,10 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
         _audit_ack(dev_id, {"id": cid, "ok": False, "reason": "not_sent"})
         raise HTTPException(503, "Message service unavailable, try again")
     bridge.note_actor(dev_id, user["username"], body.action)
+    if body.action != "on":
+        if len(_stop_sent) > 2000:
+            _stop_sent.clear()
+        _stop_sent[dev_id] = (time.monotonic(), cid)
     return {"sent": True, "command": payload, "command_id": cid}
 
 

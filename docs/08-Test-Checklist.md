@@ -64,7 +64,7 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Switch your home router off, power the controller on: nothing appears for about 4 minutes, then `GardenValve-Setup` appears (with a password). With the router starting slowly (about 150 s) the controller joins your Wi-Fi by itself and the setup network never appears.
 - [ ] A Start command with no duration (for example `mosquitto_pub ... '{"cmd":"on","id":"aaaaaaaa","exp":<future time>}'` as the backend) is refused with reason `bad` (valve stays closed).
 
-## D3. Setup portal and signing (join `GardenValve-Setup` from a PC or phone; hold D5 to GND at power-on to open it)
+## D3. Setup portal and signing (join `GardenValve-Setup` from a PC or phone; hold the setup button (`PORTAL_PIN` in `device_config.h`) to GND at power-on to open it)
 - [ ] The Serial Monitor shows `Firmware updates must be signed` **before** the Wi-Fi/portal messages.
 - [ ] In the portal, `http://192.168.4.1/update`, `/u`, `/erase`, `/info` and `/restart` all answer "Not found" (404). The portal's main page shows only Wi-Fi, Setup and Exit.
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' -F "update=@garden_valve.ino.bin" http://192.168.4.1/u` prints `404` and the controller still runs the old firmware afterwards.

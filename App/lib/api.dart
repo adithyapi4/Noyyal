@@ -305,7 +305,16 @@ class Api {
       if (catchUp != null) 'catch_up': catchUp,
       if (schedules != null) 'schedules': schedules.map((s) => s.toJson()).toList(),
     };
-    final data = await _send('PUT', '/api/devices/$id/config', body: body);
-    return Device.fromJson(data as Map<String, dynamic>);
+    try {
+      final data = await _send('PUT', '/api/devices/$id/config', body: body);
+      return Device.fromJson(data as Map<String, dynamic>);
+    } on ApiException catch (e) {
+      // An every-N-days schedule starts from "today" on THIS phone; a phone with a wrong date gets a raw range error.
+      if (e.status == 422 && e.message.toLowerCase().contains('first day')) {
+        throw ApiException(
+            e.status, "${e.message}\nCheck that your phone's date and time are correct, then try again.");
+      }
+      rethrow;
+    }
   }
 }

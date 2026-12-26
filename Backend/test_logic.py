@@ -661,6 +661,49 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round20Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_stop_has_no_budget_and_is_coalesced_per_system(self):
+        src = self._read("app.py")
+        valve = src.split("def valve(")[1].split("@app.put")[0]
+        self.assertNotIn("stop_limiter", src)
+        self.assertNotIn("429", valve.split("if body.action == \"on\":")[0])
+        self.assertIn("STOP_COALESCE_SEC", valve)
+        self.assertIn("_stop_sent[dev_id] = (time.monotonic(), cid)", valve)
+        # the system is looked up (and access checked) before any budget is charged
+        self.assertLess(valve.index("row = get_device(user, dev_id)"), valve.index("rate_limit_user(user)"))
+        # a failed publish is not remembered, so it can be retried at once
+        self.assertLess(valve.index("raise HTTPException(503"), valve.index("_stop_sent[dev_id] = "))
+
+    def test_the_reported_config_version_margin_is_an_hour(self):
+        src = self._read("app.py")
+        self.assertIn("v > time.time() + 3600", src)
+        self.assertNotIn("v > time.time() + 86400", src)
+
+    def test_the_login_address_is_host_and_port_only(self):
+        dart = self._read("..", "App", "lib", "login_screen.dart")
+        self.assertIn("uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment || uri.path.isNotEmpty", dart)
+        self.assertIn("uri.scheme != 'https'", dart)
+
+    def test_a_wrong_phone_date_gets_a_hint(self):
+        dart = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("contains('first day')", dart)
+        self.assertIn("phone's date and time", dart)
+
+    def test_the_docs_name_the_portal_pin_setting(self):
+        for name in ("docs/06-USB-Flashing-Guide.md", "docs/08-Test-Checklist.md"):
+            text = self._read("..", *name.split("/"))
+            self.assertNotIn("hold D5 to GND", text)
+            self.assertNotIn("hold **pin D5 to GND**", text)
+
+
 class Round19Tests(unittest.TestCase):
     def _read(self, *parts):
         import os

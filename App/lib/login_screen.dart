@@ -51,7 +51,9 @@ class _LoginScreenState extends State<LoginScreen> {
       u = u.substring(0, u.length - 1);
     }
     final uri = Uri.tryParse(u);
-    if (uri == null || uri.host.isEmpty) return null;
+    if (uri == null || uri.host.isEmpty || uri.scheme != 'https') return null;
+    // Only https://host[:port]: no user name or password, no path, no query, no fragment.
+    if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment || uri.path.isNotEmpty) return null;
     return u;
   }
 
@@ -59,7 +61,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_busy) return;
     final url = _normalizeUrl(_url.text);
     if (url == null) {
-      setState(() => _error = 'Enter the server address, starting with https://');
+      setState(() => _error = 'Enter just the server address, like name.ts.net:8443 (no path, user name or query)');
       return;
     }
     if (_user.text.trim().isEmpty || _pass.text.isEmpty) {

@@ -378,6 +378,74 @@ class RobustParsingTests(unittest.TestCase):
         self.assertEqual(ack["cmd"], "ota")
         self.assertIsNone(logic.sanitize_ack({"id": "a1b2c3d4", "cmd": "reboot", "ok": True, "reason": ""}))
 
+class FloodGuardTests(unittest.TestCase):
+    def test_turns_on_after_max_failures_once(self):
+        g = logic.FloodGuard(max_fails=5, window_sec=600, hold_sec=600)
+        turned = [g.failure(now=1000 + i) for i in range(5)]
+        self.assertEqual(turned, [False, False, False, False, True])
+        self.assertGreater(g.active_for(now=1010), 0)
+        self.assertFalse(g.failure(now=1011))            # already on: no second signal
+
+    def test_slow_failures_do_not_trigger(self):
+        g = logic.FloodGuard(max_fails=5, window_sec=600, hold_sec=600)
+        for i in range(20):
+            self.assertFalse(g.failure(now=1000 + i * 200))
+        self.assertEqual(g.active_for(now=1000 + 20 * 200), 0)
+
+    def test_turns_off_after_hold(self):
+        g = logic.FloodGuard(max_fails=3, window_sec=600, hold_sec=600)
+        for i in range(3):
+            g.failure(now=1000 + i)
+        self.assertGreater(g.active_for(now=1100), 0)
+        self.assertEqual(g.active_for(now=1002 + 601), 0)
+
+    def test_refused_attempts_extend_it(self):
+        g = logic.FloodGuard(max_fails=3, window_sec=600, hold_sec=600)
+        for i in range(3):
+            g.failure(now=1000 + i)
+        until_before = g.active_for(now=1100)
+        for i in range(3):
+            g.refused(now=1500 + i)
+        self.assertGreater(g.active_for(now=1700), until_before - 600)   # still on after the original end (1602)
+
+    def test_seconds_remaining_is_rounded_up(self):
+        g = logic.FloodGuard(max_fails=1, window_sec=600, hold_sec=600)
+        g.failure(now=1000)
+        self.assertEqual(g.active_for(now=1000.5), 600)
+
+
+class SampledLogTests(unittest.TestCase):
+    def test_first_events_pass_rest_counted(self):
+        s = logic.SampledLog(limit=3, window_sec=3600)
+        results = [s.take(now=1000 + i)[0] for i in range(10)]
+        self.assertEqual(results, [True] * 3 + [False] * 7)
+
+    def test_summary_comes_with_next_window(self):
+        s = logic.SampledLog(limit=2, window_sec=3600)
+        for i in range(6):
+            s.take(now=1000 + i)
+        allowed, summary = s.take(now=1000 + 3601)
+        self.assertTrue(allowed)
+        self.assertEqual(summary, 4)
+
+    def test_flush_reports_once(self):
+        s = logic.SampledLog(limit=1, window_sec=3600)
+        for i in range(4):
+            s.take(now=1000 + i)
+        self.assertEqual(s.flush(now=1100), 0)            # window not over yet
+        self.assertEqual(s.flush(now=1000 + 3700), 3)
+        self.assertEqual(s.flush(now=1000 + 3800), 0)
+
+    def test_new_audit_lines(self):
+        row = {"id": 1, "ts": 1000, "actor": "system", "action": "login_failed_suppressed",
+               "detail": {"count": 42}}
+        self.assertIn("42", logic.audit_line(row, 1001)["text"])
+        row = {"id": 2, "ts": 1000, "actor": "system", "action": "login_flood",
+               "detail": {"fails": 60, "minutes": 10, "days": 30}}
+        line = logic.audit_line(row, 1001)
+        self.assertEqual(line["kind"], "security")
+        self.assertIn("10 minutes", line["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

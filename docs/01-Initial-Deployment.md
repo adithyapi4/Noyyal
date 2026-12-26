@@ -67,6 +67,19 @@ sudo cp deploy/mosquitto-garden.conf /etc/mosquitto/conf.d/garden.conf
 sudo cp deploy/mosquitto-acl         /etc/mosquitto/acl
 ```
 
+The controllers' port (8883) should answer on your **LAN card only**, not on every network the server has (Tailscale, for example).
+Find the card that your LAN uses and switch that setting on:
+
+```bash
+LAN_IF=$(ip -o -4 route show to default | awk '{print $5}' | head -1); echo "LAN card: $LAN_IF"     # e.g. eth0 or enp3s0
+ip -br a show "$LAN_IF"                                  # check: this card has your LAN address (192.168.x.x or 10.x.x.x)
+sudo sed -i "s/^# bind_interface eth0$/bind_interface $LAN_IF/" /etc/mosquitto/conf.d/garden.conf
+grep -n bind_interface /etc/mosquitto/conf.d/garden.conf   # must show the line without a leading '#'
+```
+
+If that card does not come up before Mosquitto starts after a reboot, Mosquitto will not start; then check
+`sudo journalctl -u mosquitto -n 20`. Servers with a fixed LAN address can use `listener 8883 <that address>` instead.
+
 **3c. The backend's own broker login.** Make a long random password, note it (you need it in step 4), then create the login:
 
 ```bash
@@ -76,7 +89,7 @@ sudo chown mosquitto:mosquitto /etc/mosquitto/passwd /etc/mosquitto/acl
 sudo chmod 640 /etc/mosquitto/passwd /etc/mosquitto/acl
 sudo systemctl restart mosquitto
 sudo systemctl status mosquitto --no-pager | head -5
-sudo ss -ltnp | grep mosquitto                          # expect 127.0.0.1:1883 and *:8883
+sudo ss -ltnp | grep mosquitto                          # expect 127.0.0.1:1883 and <your LAN address>:8883 (not *:8883)
 ```
 
 Each controller gets its own login later, automatically, when you add a system in the app.
@@ -105,6 +118,8 @@ Optional lines you can add now or later with `sudo nano /etc/garden/backend.env`
 | `GARDEN_IP_BLOCK_HOURS=24` | How long a blocked address stays blocked (default 24). `0` keeps it blocked until you unblock it |
 | `GARDEN_IP_FAIL_MAX=5` | Wrong passwords from one address before it is blocked (an IPv6 address counts as its whole /64) |
 | `GARDEN_AUDIT_DAYS=400` | How long the activity log is kept |
+| `GARDEN_AUDIT_MAX_ROWS=200000` | Hard limit on activity log lines, whatever their age (the oldest go first) |
+| `GARDEN_LOGIN_FLOOD_MAX=60` and `GARDEN_LOGIN_FLOOD_MINUTES=10` | Sign-in flood brake: more than 60 failed sign-ins in 10 minutes, from anyone, limits sign-in for 10 minutes (docs/03) |
 | `GARDEN_DEBUG_DOCS=1` | Leave this unset. It would publish interactive API pages |
 
 ## 5. Start the backend and create the admin
@@ -114,7 +129,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.2"}
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.3"}
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
 ```

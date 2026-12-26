@@ -33,6 +33,10 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
       (`mosquitto_pub -h <server LAN ip> -p 8883 --cafile /etc/mosquitto/certs/garden.crt --insecure -u <id> -P <pw> -t garden/<id>/cmd -m '{}'`) shows nothing.
 - [ ] The controller reconnects after: a Mosquitto restart, a Wi-Fi drop, a server reboot.
 - [ ] Watch free memory/resets in the serial monitor for a few hours.
+- [ ] Port 8883 answers on the LAN card only: `sudo ss -ltnp | grep 8883` shows `<LAN address>:8883`, not `*:8883`, and from another device on the tailnet `openssl s_client -connect <server tailnet ip>:8883` is refused.
+- [ ] A controller cannot take over another client: `mosquitto_sub -h <server LAN ip> -p 8883 --cafile /etc/mosquitto/certs/garden.crt --insecure -u <id> -P <pw> -i garden-backend -t 'garden/<id>/state' -W 5`
+      connects, and the backend stays connected: `curl -s http://127.0.0.1:8765/api/health` still says `"mqtt":true` and the app still updates. (Without `use_username_as_clientid` the real backend would be dropped.)
+- [ ] After `sudo systemctl restart mosquitto`, `noyyal-admin list` and `noyyal-admin flash <id> <file> --dry-run` work while `/api/health` keeps `"mqtt":true`.
 - [ ] A message over 4 KB is refused by the broker (`message_size_limit`), and `openssl s_client -connect <server LAN ip>:8883 -tls1_1` fails (TLS 1.2 only).
 - [ ] Oddly shaped messages do not hurt the backend: as the controller's login (docs/08 D, ACL check), publish `python3 -c "print('['*2000+']'*2000)"` to `garden/<id>/state`; afterwards `sudo journalctl -u garden-backend -n 20` shows at most a "could not be processed" line and the app still updates the system's status.
 
@@ -61,6 +65,13 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] A locked account says "try again in N seconds", and a user name that does not exist says the same after 5 tries.
 - [ ] Five wrong "current password" entries in Change password block the address too, and `noyyal-admin audit` shows them as "Wrong current password".
 - [ ] A blocked address becomes free by itself after 24 hours (or `noyyal-admin unblock`).
+- [ ] Flood brake (needs a spare network that your phones do not use, for example a hotspot on another phone). A real flood of 60 needs many addresses, so make the limits small for this test:
+      add `GARDEN_LOGIN_FLOOD_MAX=10` and `GARDEN_IP_FAIL_MAX=100` to `/etc/garden/backend.env` and `sudo systemctl restart garden-backend`. From the spare network send 15 failed sign-ins with different made-up names:
+      `for i in $(seq 1 15); do curl -s -o /dev/null -w '%{http_code} ' -H 'content-type: application/json' -d "{\"username\":\"nobody$i\",\"password\":\"x\"}" https://<server>.<tailnet>.ts.net:8443/api/login; done`.
+      The first 10 answer `401`, the rest `429` ("Sign-in is limited for a few minutes").
+- [ ] While the brake is on, your normal phone on its usual network (it signed in within 30 days) still signs in. `noyyal-admin audit` shows one "Many failed sign-ins" line and the made-up names, not more than 20 an hour, and a summary line within the hour.
+- [ ] Afterwards remove the two lines from `backend.env`, run `sudo systemctl restart garden-backend` and `noyyal-admin unblock <the spare network's address>` if it was blocked.
+- [ ] About 10 minutes after the last attempt the brake ends by itself.
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @<a 100 KB file> https://<server>.<tailnet>.ts.net:8443/api/login` prints `413`.
 - [ ] `ls -ld /var/lib/garden` shows `drwx------` and `ls -l /var/lib/garden` only `-rw-------`.
 

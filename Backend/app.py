@@ -32,9 +32,10 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
+AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
 BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-broker-user")
 
 ACCESS_TTL = 30 * 60              # access token: 30 minutes
@@ -53,6 +54,50 @@ IP_FAIL_MAX = int(os.environ.get("GARDEN_IP_FAIL_MAX", "5"))
 IP_BLOCK_HOURS = float(os.environ.get("GARDEN_IP_BLOCK_HOURS", "24"))
 ip_fails = logic.FailCounter(max_fails=IP_FAIL_MAX, window_sec=24 * 3600)
 BLOCKED_MSG = "Too many failed attempts. This address is blocked."
+
+# Global brake: when more than LOGIN_FLOOD_MAX sign-ins fail within LOGIN_FLOOD_MINUTES (from anyone),
+# for the next LOGIN_FLOOD_MINUTES only addresses that signed in successfully during the last
+# KNOWN_IP_DAYS days may try. Everyone else is refused at once, without the slow password check.
+LOGIN_FLOOD_MAX = int(os.environ.get("GARDEN_LOGIN_FLOOD_MAX", "60"))
+LOGIN_FLOOD_MINUTES = int(os.environ.get("GARDEN_LOGIN_FLOOD_MINUTES", "10"))
+KNOWN_IP_DAYS = 30
+flood = logic.FloodGuard(max_fails=LOGIN_FLOOD_MAX, window_sec=LOGIN_FLOOD_MINUTES * 60,
+                         hold_sec=LOGIN_FLOOD_MINUTES * 60)
+# Failed sign-ins for user names that do not exist are written to the activity log only up to this
+# many per hour; the rest are counted and written as one summary line.
+unknown_name_log = logic.SampledLog(limit=20, window_sec=3600)
+_known_written = {}      # address key -> when it was last written to the database (limits writes)
+
+
+def note_known_address(ip):
+    """Remember that this address signed in or refreshed successfully (at most one write per hour)."""
+    if not ip:
+        return
+    key, now = logic.ip_key(ip), time.time()
+    if now - _known_written.get(key, 0) < 3600:
+        return
+    try:
+        with db.connect() as con:
+            db.note_login_ok(con, key, now)
+        _known_written[key] = now
+        if len(_known_written) > 5000:
+            _known_written.clear()
+    except Exception:
+        log.exception("Could not remember a known address")
+
+
+def is_known_address(ip):
+    if not ip:
+        return False
+    with db.connect() as con:
+        return db.is_known_ip(con, logic.ip_key(ip), time.time(), KNOWN_IP_DAYS)
+
+
+def flood_failure():
+    """Count a failed sign-in (it cost a password check); write one line when the brake turns on."""
+    if flood.failure():
+        audit("system", "login_flood", fails=LOGIN_FLOOD_MAX, minutes=LOGIN_FLOOD_MINUTES, days=KNOWN_IP_DAYS)
+        log.warning("Many failed sign-ins: unknown addresses are refused for %d minutes", LOGIN_FLOOD_MINUTES)
 
 
 def client_ip(request: Request):
@@ -422,12 +467,17 @@ def _purge_audit():
     try:
         with db.connect() as con:
             db.audit_purge(con, time.time() - AUDIT_KEEP_DAYS * 86400)
+            db.audit_trim(con, AUDIT_MAX_ROWS)
+            db.purge_known_ips(con, time.time() - KNOWN_IP_DAYS * 86400)
     except Exception:
         log.exception("Could not remove old activity log lines")
+    n = unknown_name_log.flush()
+    if n:
+        audit("system", "login_failed_suppressed", count=n)
 
 
 def _purge_loop():
-    while not _stop_purge.wait(24 * 3600):      # once a day, so a long-running service stays tidy
+    while not _stop_purge.wait(3600):           # every hour, so a long-running service stays tidy
         _purge_audit()
 
 
@@ -566,12 +616,17 @@ def require_admin(user=Depends(current_user)):
 def login(body: LoginIn, request: Request):
     ip = client_ip(request)
     refuse_if_blocked(ip)
+    busy = flood.active_for()
+    if busy and not is_known_address(ip):
+        flood.refused()                 # refused before any password check: it costs almost nothing
+        raise HTTPException(429, f"Sign-in is limited for a few minutes. Try again in {max(1, busy // 60)} minute(s)")
     ipk = reserve_ip(ip)
     key = body.username.strip().lower()
     wait = throttle.begin(key)
     if wait:
         # Same work as a real attempt, so a locked name cannot be told apart by speed.
         check_password(body.password, logic.DUMMY_HASH)
+        flood_failure()
         log.warning("Login attempt for locked account %r from %s", key, ip or "unknown address")
         ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
@@ -581,14 +636,23 @@ def login(body: LoginIn, request: Request):
     if row and ok:
         throttle.success(key)
         ip_ok(ipk)
+        note_known_address(ip)
         audit(key, "login", ip=ip)
         with db.connect() as con:
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
     # Wrong username or password (a made-up name is counted like a real one).
     throttle.fail(key)
+    flood_failure()
     log.warning("Failed login for %r from %s", key, ip or "unknown address")
-    audit(key[:64], "login_failed", ip=ip)
+    if row:
+        audit(key[:64], "login_failed", ip=ip)            # a real account: at most a few per 15 minutes
+    else:
+        allowed, suppressed = unknown_name_log.take()     # made-up names: sampled, so a flood cannot fill the log
+        if suppressed:
+            audit("system", "login_failed_suppressed", count=suppressed)
+        if allowed:
+            audit(key[:64], "login_failed", ip=ip)
     ip_failed(ipk)
     raise HTTPException(401, "Wrong username or password")
 
@@ -605,7 +669,9 @@ def refresh(body: RefreshIn, request: Request):
         # Only the request whose DELETE really removes the row may continue (no double use).
         if con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (token_hash,)).rowcount != 1:
             raise HTTPException(401, "Session expired")
-        return issue_tokens(con, row["user_id"])
+        tokens = issue_tokens(con, row["user_id"])
+    note_known_address(client_ip(request))
+    return tokens
 
 
 @app.post("/api/logout", status_code=204)

@@ -159,6 +159,26 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(con.execute("SELECT max_daily_sec FROM devices").fetchone()[0], 10800)
         db.migrate(con)                       # running it again changes nothing
 
+class KnownAddressAndTrimTests(Base):
+    def test_known_address_expires(self):
+        with db.connect() as con:
+            self.assertFalse(db.is_known_ip(con, "203.0.113.7", 1000, 30))
+            db.note_login_ok(con, "203.0.113.7", 1000)
+            self.assertTrue(db.is_known_ip(con, "203.0.113.7", 1000 + 29 * 86400, 30))
+            self.assertFalse(db.is_known_ip(con, "203.0.113.7", 1000 + 31 * 86400, 30))
+            self.assertEqual(db.purge_known_ips(con, 1000 + 31 * 86400), 1)
+
+    def test_audit_trim_keeps_newest(self):
+        with db.connect() as con:
+            for i in range(50):
+                db.audit_add(con, 1000 + i, "a", "login")
+            self.assertEqual(db.audit_trim(con, 20), 30)
+            rows = con.execute("SELECT ts FROM audit ORDER BY id").fetchall()
+            self.assertEqual(len(rows), 20)
+            self.assertEqual(rows[0]["ts"], 1030)
+            self.assertEqual(db.audit_trim(con, 20), 0)
+            self.assertEqual(db.audit_trim(con, 100), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

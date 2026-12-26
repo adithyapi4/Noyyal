@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.2"}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.3"}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -59,6 +59,21 @@ for names that do not exist, so the message cannot be used to find out who has a
 name can therefore keep your account locked, 15 minutes at a time, from addresses that are not yet blocked; the address
 block above ends that quickly, and `noyyal-admin set-password` is not affected. This is a deliberate trade-off for a home
 system (locking per address instead would let an attacker with many addresses guess freely).
+
+## Sign-in flood brake
+
+Someone who tries many made-up user names from many addresses never trips the per-address block, and each try costs the server
+a slow password check (16 MB, and only 4 run at a time). So there is a global brake: when more than 60 sign-ins fail within 10 minutes
+(`GARDEN_LOGIN_FLOOD_MAX`, `GARDEN_LOGIN_FLOOD_MINUTES`), then for the next 10 minutes only addresses that **signed in successfully
+during the last 30 days** (a successful sign-in or token refresh) can try. Everyone else gets "Sign-in is limited for a few minutes" at once, without a
+password check, so your own phones, which refresh their sessions all the time, keep working. The brake stays on while refused attempts keep coming.
+
+* The activity log shows "Many failed sign-ins ... only addresses that signed in during the last 30 days can try" when it starts.
+* Failed sign-ins for user names that do not exist are listed at most 20 per hour; the rest become one summary line ("N more failed sign-ins ...").
+  Failures for real accounts are always listed (they are limited by the lockout anyway). The log is also capped at
+  `GARDEN_AUDIT_MAX_ROWS` (200000) lines, so a flood cannot fill the disk.
+* The cost: during an attack a **new phone or a new network** (not seen for 30 days) cannot sign in until the brake ends, at most about 10 minutes
+  after the attack stops. Already signed-in phones are not affected.
 
 ## Server hardening (once)
 
@@ -143,8 +158,11 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 ```
 
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
-(1.0.2 adds `message_size_limit` and `tls_version`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
-the new lines over and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+(1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
+the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.2:** only the backend and the broker configuration change. The firmware (still 1.0.2) and the app need no update.
+After the restart check that `/api/health` still says `"mqtt":true` and that running `noyyal-admin list` does not break it (the admin tools and the
+backend both log in as `backend`; the new client-id setting applies to port 8883 only).
 **Updating from 1.0.1 or older:** controllers running older firmware cannot be updated over the network to 1.0.2 (the update method changed):
 flash them once over USB (docs/06). Run `sudo chmod 700 /var/lib/garden` too (docs section "Server hardening").
 If something is wrong, stop the service, restore the backup file over
@@ -158,7 +176,7 @@ sudo cut -d: -f1 /etc/mosquitto/passwd                 # every broker login: "ba
 PW=$(sudo grep ^GARDEN_MQTT_PASS= /etc/garden/backend.env | cut -d= -f2)
 mosquitto_sub -h 127.0.0.1 -p 1883 -u backend -P "$PW" -t 'garden/#' -v          # watch all traffic (Ctrl+C)
 mosquitto_sub -h 127.0.0.1 -p 1883 -u backend -P "$PW" -t 'garden/#' -v --retained-only -W 3   # what the broker has stored
-sudo ss -ltnp | grep mosquitto                         # listeners: 127.0.0.1:1883 and *:8883
+sudo ss -ltnp | grep mosquitto                         # listeners: 127.0.0.1:1883 and <your LAN address>:8883
 ```
 
 ### Removing a leftover system by hand
@@ -212,6 +230,7 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | Symptom | Likely cause and fix |
 |---|---|
 | App cannot sign in, "secure connection failed" | Funnel off or wrong address: check `tailscale funnel status` and `/api/health` from a phone on mobile data |
+| "Sign-in is limited for a few minutes" | The flood brake is on (see "Sign-in flood brake"). Wait; it ends by itself, or sign in from a phone that signed in during the last 30 days |
 | "This address is blocked" | `noyyal-admin unblock <ip>` (blocks last 24 hours unless you changed `GARDEN_IP_BLOCK_HOURS`) |
 | "Request too large" (413) | A request body over 32 KB was refused. Normal app use never does this |
 | "Too many attempts. Try again in N seconds" | That account is locked for 15 minutes after 5 wrong passwords; wait or `noyyal-admin set-password` |

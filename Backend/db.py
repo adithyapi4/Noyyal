@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS device_access (
     device_id TEXT    NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, device_id)
 );
+CREATE TABLE IF NOT EXISTS login_ok_ips (
+    ip      TEXT PRIMARY KEY,
+    last_ok INTEGER NOT NULL               -- last successful sign-in or token refresh from this address
+);
 CREATE TABLE IF NOT EXISTS blocked_ips (
     ip         TEXT PRIMARY KEY,
     blocked_at INTEGER NOT NULL,
@@ -136,6 +140,20 @@ def set_user_devices(con, user_id, device_ids):
     con.execute("DELETE FROM device_access WHERE user_id=?", (user_id,))
     con.executemany("INSERT INTO device_access(user_id, device_id) VALUES (?,?)",
                     [(user_id, d) for d in ids])
+
+
+# ------------------------------------------------- addresses that signed in successfully
+def note_login_ok(con, ip, now):
+    con.execute("INSERT OR REPLACE INTO login_ok_ips(ip, last_ok) VALUES (?,?)", (ip, int(now)))
+
+
+def is_known_ip(con, ip, now, days):
+    row = con.execute("SELECT last_ok FROM login_ok_ips WHERE ip=?", (ip,)).fetchone()
+    return bool(row) and now - row["last_ok"] < days * 86400
+
+
+def purge_known_ips(con, older_than_ts):
+    return con.execute("DELETE FROM login_ok_ips WHERE last_ok < ?", (int(older_than_ts),)).rowcount
 
 
 # ------------------------------------------------------------- IP blocklist
@@ -266,3 +284,11 @@ def audit_list(con, limit=100, before_id=None, device_id=None):
 
 def audit_purge(con, older_than_ts):
     return con.execute("DELETE FROM audit WHERE ts < ?", (int(older_than_ts),)).rowcount
+
+
+def audit_trim(con, max_rows):
+    """Keeps only the newest max_rows lines, whatever their age (a flood cannot fill the disk)."""
+    row = con.execute("SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET ?", (int(max_rows),)).fetchone()
+    if not row:
+        return 0
+    return con.execute("DELETE FROM audit WHERE id <= ?", (row["id"],)).rowcount

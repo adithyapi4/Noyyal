@@ -348,6 +348,13 @@ def audit_line(row, now):
     elif a == "password_change_failed":
         kind, text = "security", f"Wrong current password when {who} tried to change it" + (
             f" (from {d['ip']})" if d.get("ip") else "")
+    elif a == "login_failed_suppressed":
+        kind, text = "security", (f"{d.get('count', '?')} more failed sign-ins for unknown user names "
+                                  "were not listed individually (flood protection)")
+    elif a == "login_flood":
+        kind, text = "security", (f"Many failed sign-ins ({d.get('fails', '?')} in a few minutes): for "
+                                  f"{d.get('minutes', '?')} minutes only addresses that signed in during the last "
+                                  f"{d.get('days', '?')} days can try")
     elif a == "ip_blocked":
         kind, text = "security", f"Address {d.get('ip', '?')} was blocked after too many failed sign-ins"
     elif a == "firmware_changed":
@@ -506,6 +513,90 @@ class RateLimiter:
     def forget(self, key):
         with self._lock:
             self._d.pop(key, None)
+
+
+class FloodGuard:
+    """A global brake on failed sign-ins (thread safe). When more than max_fails sign-ins fail within
+    window_sec, regardless of who sends them, the guard turns on for hold_sec. While it is on, the
+    caller refuses sign-in attempts from addresses it does not know, before the slow password check.
+    Refused attempts that keep coming extend it."""
+
+    def __init__(self, max_fails=60, window_sec=600, hold_sec=600):
+        self.max_fails, self.window_sec, self.hold_sec = max_fails, window_sec, hold_sec
+        self._times = []
+        self._until = 0.0
+        self._lock = threading.Lock()
+
+    def _add(self, now):
+        self._times = [t for t in self._times if now - t < self.window_sec]
+        self._times.append(now)
+        return len(self._times) >= self.max_fails
+
+    def failure(self, now=None):
+        """A sign-in failed. Returns True exactly once, when this failure turns the guard on."""
+        now = time.time() if now is None else now
+        with self._lock:
+            full = self._add(now)
+            if full and now >= self._until:
+                self._until = now + self.hold_sec
+                self._times = []
+                return True
+            return False
+
+    def refused(self, now=None):
+        """An attempt was refused while the guard was on; enough of them keep it on."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if self._add(now) and now < self._until:
+                self._until = now + self.hold_sec
+                self._times = []
+
+    def active_for(self, now=None):
+        """Seconds the guard will stay on (0 = off)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            return max(0, int(self._until - now + 0.999)) if now < self._until else 0
+
+
+class SampledLog:
+    """Lets the first `limit` events of each window through; counts the rest so the caller can write
+    them as one summary line (thread safe)."""
+
+    def __init__(self, limit=20, window_sec=3600):
+        self.limit, self.window_sec = limit, window_sec
+        self._start = None
+        self._n = 0
+        self._suppressed = 0
+        self._lock = threading.Lock()
+
+    def _roll(self, now):
+        """Starts a new window when the old one is over; returns how many events the old one suppressed."""
+        done = 0
+        if self._start is None or now - self._start >= self.window_sec:
+            done = self._suppressed
+            self._start, self._n, self._suppressed = now, 0, 0
+        return done
+
+    def take(self, now=None):
+        """Returns (allowed, suppressed_in_previous_window)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            summary = self._roll(now)
+            if self._n < self.limit:
+                self._n += 1
+                return True, summary
+            self._suppressed += 1
+            return False, summary
+
+    def flush(self, now=None):
+        """For a timer: the suppressed count of a finished window (0 if none)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if self._start is not None and now - self._start >= self.window_sec and self._suppressed:
+                n = self._suppressed
+                self._start, self._n, self._suppressed = None, 0, 0
+                return n
+            return 0
 
 
 # ------------------------------------------------------- address keys

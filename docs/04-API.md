@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.2)
+# 4. API reference (Noyyal 1.0.3)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -19,7 +19,7 @@ The access token lasts 30 minutes; the refresh token lasts 90 days and is used o
 | 409 | Conflict: controller offline, or already watering; username taken |
 | 422 | Invalid value; the message says which (for field errors `detail` can be a list) |
 | 413 | Request body larger than 32 KB |
-| 429 | Account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries |
+| 429 | Account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries, or the global sign-in brake is on (`POST /api/login` only: "Sign-in is limited for a few minutes", sent at once to addresses that have not signed in during the last 30 days) |
 | 503 | The internal message service is unavailable, or the server is busy checking other passwords: try again |
 
 **Roles.** *Admin*: sees every system, adds/deletes systems, manages users, sets maximum water time/name/timezone/catch-up,
@@ -120,7 +120,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true,"mqtt":true,"version":"1.0.2"}` |
+| `GET /api/health` | none | `{"ok":true,"mqtt":true,"version":"1.0.3"}` |
 | `GET /api/ip` | none | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

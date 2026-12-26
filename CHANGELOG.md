@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+Third round of review fixes: sign-in flooding and two broker settings. **Only the backend and the broker configuration change.** The firmware (still 1.0.2) and the app need no update. Upgrade steps: docs/03, "Updating the backend" ("Updating from 1.0.2").
+* **Sign-in flood brake (new):** more than 60 failed sign-ins in 10 minutes, from anyone, turn on a brake for 10 minutes: only addresses that signed in or refreshed a session during the last 30 days may try; others are refused at once, without the slow password check, so real phones keep working. It stays on while refused attempts keep coming. Settings: `GARDEN_LOGIN_FLOOD_MAX`, `GARDEN_LOGIN_FLOOD_MINUTES`.
+* **Activity log flood-proof (new):** failed sign-ins for user names that do not exist are written at most 20 per hour (the rest become one summary line); the brake writes one line when it starts; the log is capped at `GARDEN_AUDIT_MAX_ROWS` (200000) lines whatever their age, and the daily purge now runs hourly.
+* **Broker:** `use_username_as_clientid true` on the controllers' port, so a controller cannot connect with the backend's client id and knock it off the broker; and the controllers' port is bound to your **LAN card** (docs/01 step 3b does it for you).
+* Docs: new "Sign-in flood brake" section (docs/03), new settings (docs/01), API (docs/04), new checklist items (docs/08).
+* Not changed (from the review, by choice): per-(user name, address) lockout with growing delays, stale push tokens after a password reset, hiding notification text on the lock screen, the other low-severity items.
+
 ## 1.0.2
 Second round of fixes from the independent review, plus signed firmware updates and a daily water limit.
 **Upgrading from 1.0.1:** new backend, service file and broker settings (docs/03, "Updating the backend"); controllers must be re-flashed once over USB (the update method changed, and the sketch needs a `sign_key.h`). The app's Admin settings gain a new field.

@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.28"
+#define FW_VERSION "1.0.29"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -189,7 +189,7 @@ uint8_t nRuns = 0;
 // The ESP8266 keeps its RTC user memory through crashes, watchdog resets, the reset button and update
 // reboots (not through a power cut). Without this a crash or brownout loop started every boot with an
 // empty budget. Time while the board is down counts as zero, so the budget is never too generous.
-const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.28: an older copy is ignored once)
+const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.29: an older copy is ignored once)
 const uint32_t RTC_BLOCK = 0;                // first 4-byte block of the user area (it has 128)
 uint32_t pendingSec = 0;                     // > 0 while the valve is open: the planned length of that run
 

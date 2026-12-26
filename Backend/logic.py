@@ -40,6 +40,14 @@ DEVICE_ID_RE = re.compile(r"^g[0-9a-f]{8}$")
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
 
 
+def parse_username(raw):
+    """(name, valid). A name is valid only if it is plain ASCII to begin with: .lower() alone turns some other
+    characters into ASCII ones (the Kelvin sign K becomes k), which would make a look-alike an alias."""
+    raw = str(raw).strip()
+    name = raw.lower()
+    return name, raw.isascii() and bool(USERNAME_RE.fullmatch(name))
+
+
 def _bad_char(ch):
     """Control, format (bidi marks, zero-width characters), private-use, surrogate and unassigned
     characters, and line/paragraph separators: they can hide or fake text in a log or a notification."""
@@ -81,8 +89,16 @@ autumn flower garden gardening water watering noyyal swift garden-server freepbx
 india india123 bharat chennai bangalore mumbai delhi kolkata hyderabad coimbatore tamilnadu kerala
 iloveu iloveyou2 lovely loveyou number1 bigdaddy chocolate cookie cheese banana orange purple
 yankees cowboys ferrari mercedes toyota honda nissan suzuki hyundai tata mahindra ganesh krishna
-rama shiva sairam om123 jaishriram namaste
+rama shiva sairam om123 jaishriram namaste correcthorse correcthorsebatterystaple passwordpassword
+welcomehome iloveyou1 letmein123 trustnoone sunshine1 qazwsxedc zaq12wsx
 """.split())
+
+# Letters people swap for look-alike digits and symbols ("pa55w0rd" is "password"); 1 can stand for i or l.
+_LEET_I = str.maketrans("0134578@$!", "oieastbasi")
+_LEET_L = str.maketrans("0134578@$!", "oleastbasl")
+# Runs along keyboard rows: reject 8 or more keys in a row ("1q2w3e4r5t6y", "asdfghjkl").
+_KEY_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm", "1234567890", "1q2w3e4r5t6y7u8i9o0p", "1qaz2wsx3edc4rfv5tgb")
+_KEY_RUN = 8
 
 
 def check_password_policy(password, username=None):
@@ -99,8 +115,23 @@ def check_password_policy(password, username=None):
     core = re.sub(r"^[^a-z]+|[^a-z]+$", "", low)          # without digits/symbols at the ends
     if low in _COMMON_PASSWORDS or core in _COMMON_PASSWORDS:
         raise ValueError("That password is too common. Use a longer phrase that only you know")
+    for table in (_LEET_I, _LEET_L):
+        # digits/symbols at the ends are cut off first ("pa55w0rd1234" -> "pa55w0rd" -> "password"), and the
+        # look-alike swaps are also undone on the whole text ("@dmin" -> "admin")
+        for variant in (core.translate(table), low.translate(table),
+                        re.sub(r"^[^a-z]+|[^a-z]+$", "", low.translate(table))):
+            if variant in _COMMON_PASSWORDS:
+                raise ValueError("That password is too common. Use a longer phrase that only you know")
     if len(set(low)) < 5:
         raise ValueError("That password repeats too few different characters")
+    for k in range(1, len(low) // 2 + 1):          # one short piece repeated ("abcdefabcdef")
+        if len(low) % k == 0 and low[:k] * (len(low) // k) == low:
+            raise ValueError("That password is one short piece repeated. Use a longer phrase that only you know")
+    for row in _KEY_ROWS:
+        for text in (row, row[::-1]):
+            for i in range(0, len(text) - _KEY_RUN + 1):
+                if text[i:i + _KEY_RUN] in low:
+                    raise ValueError("That password follows a keyboard pattern. Use a longer phrase that only you know")
     name = (username or "").strip().lower()
     if len(name) >= 3 and name in low:
         raise ValueError("The password must not contain the user name")
@@ -151,7 +182,8 @@ def needs_rehash(stored: str) -> bool:
     """True when this stored hash was made with weaker settings than the current ones."""
     try:
         scheme, n, r, p, _salt, _dk = stored.split("$")
-        return scheme == "scrypt" and (int(n), int(r), int(p)) < (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P)
+        # weaker in ANY setting counts (a higher N must not hide a lower p)
+        return scheme == "scrypt" and (int(n) < _SCRYPT_N or int(r) < _SCRYPT_R or int(p) < _SCRYPT_P)
     except ValueError:
         return False
 
@@ -386,7 +418,8 @@ def _txt(v, max_len):
 def sanitize_state(raw):
     """Check a status report from a controller field by field. Returns a clean dict that
     contains only known fields, or None if anything present is malformed (the whole message
-    is then discarded, so a bad report can never break the API later)."""
+    is then discarded, so a bad report can never break the API later). The one exception is the signal
+    strength: a nonsense value there is dropped on its own."""
     if not isinstance(raw, dict) or raw.get("valve") not in ("on", "off"):
         return None
     out = {"valve": raw["valve"]}
@@ -406,6 +439,8 @@ def sanitize_state(raw):
             continue
         v = _num(raw[key], a, b) if kind == "num" else _txt(raw[key], a)
         if v is None:
+            if key == "rssi":        # the ESP8266 reports +31 while Wi-Fi is down: keep the rest of the report
+                continue
             return None
         out[key] = v
     if "timeOk" in raw:

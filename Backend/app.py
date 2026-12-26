@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.28"
+VERSION = "1.0.29"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -51,6 +51,7 @@ event_limiter = logic.RateLimiter(max_events=30, window_sec=3600)   # watering e
 NAME_FAIL_MAX = int(os.environ.get("GARDEN_NAME_FAIL_MAX", "10"))
 name_fails = logic.FailCounter(max_fails=NAME_FAIL_MAX, window_sec=900, max_keys=5000)   # failures per name, any address
 _no_address_total = [0]
+_no_address_lock = threading.Lock()
 no_address_log = logic.SampledLog(1, 3600)      # sign-ins that arrived with no client address
 dropped_events = {}                             # system id -> watering events not announced this hour
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
@@ -883,11 +884,11 @@ def login(body: LoginIn, request: Request):
             if begun[0]:
                 throttle.refund(lock_key)
             raise
-    key = body.username.strip().lower()
-    valid_name = bool(logic.USERNAME_RE.fullmatch(key))
+    key, valid_name = logic.parse_username(body.username)
     shown = key if valid_name else "invalid-name"       # what may appear in logs
     if ip is None:
-        _no_address_total[0] += 1
+        with _no_address_lock:
+            _no_address_total[0] += 1
         allowed, count = no_address_log.take()
         if allowed:
             audit("system", "login_no_address", count=1 + (count or 0))
@@ -1356,8 +1357,8 @@ def list_users(admin=Depends(require_admin)):
 @app.post("/api/users", status_code=201)
 def create_user(body: UserCreateIn, admin=Depends(require_admin)):
     """Creates a regular user with no systems. Admin accounts are only made with manage.py."""
-    name = body.username.strip().lower()
-    if not logic.USERNAME_RE.fullmatch(name):
+    name, valid = logic.parse_username(body.username)
+    if not valid:
         raise HTTPException(422, "Username must be 3-32 characters: a-z 0-9 . _ -")
     policy(body.password, name)
     pw_hash = hash_password(body.password)            # before the database is opened: hashing waits for a slot

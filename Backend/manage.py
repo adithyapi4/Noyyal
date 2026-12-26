@@ -10,6 +10,7 @@ import argparse
 import getpass
 import os
 import pathlib
+import sqlite3
 import sys
 import time
 
@@ -29,8 +30,8 @@ def ask_password(username=None):
 
 
 def clean_username(name):
-    name = name.strip().lower()
-    if not logic.USERNAME_RE.fullmatch(name):
+    name, valid = logic.parse_username(name)
+    if not valid:
         sys.exit("Username must be 3-32 characters: a-z 0-9 . _ -")
     return name
 
@@ -59,8 +60,11 @@ def cmd_create_user(a):
     with db.connect() as con:
         if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
             sys.exit("That user already exists.")
-        con.execute("INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES (?,?,?,?)",
-                    (name, logic.hash_password(pw), 1 if a.admin else 0, int(time.time())))
+        try:
+            con.execute("INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES (?,?,?,?)",
+                        (name, logic.hash_password(pw), 1 if a.admin else 0, int(time.time())))
+        except sqlite3.IntegrityError:       # created by someone else between the check and now
+            sys.exit("That user already exists.")
     log_cli("user_created", user=name, admin=bool(a.admin))
     print(f"Created {'admin ' if a.admin else ''}user {name}")
 

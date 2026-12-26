@@ -94,8 +94,10 @@ class HardeningTests(unittest.TestCase):
                     {"valve": "on", "remainingSec": -5},
                     {"valve": "on", "remainingSec": True},
                     {"valve": "maybe"}, {"valve": "on", "timeOk": "yes"},
-                    {"valve": "on", "fw": "x" * 100}, {"valve": "on", "rssi": 50}, [1], None):
+                    {"valve": "on", "fw": "x" * 100}, [1], None):
             self.assertIsNone(logic.sanitize_state(bad), bad)
+        # the ESP8266 reports a signal strength of +31 while Wi-Fi is down: the rest of the report is kept
+        self.assertEqual(logic.sanitize_state({"valve": "off", "rssi": 31}), {"valve": "off"})
 
     def test_scrypt_bounds(self):
         h = logic.hash_password("correct horse")

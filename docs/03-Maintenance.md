@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.28","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.29","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,19 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.28 to 1.0.29:** **backend only**. The firmware and the app are unchanged (no need to flash or rebuild).
+1. Copy the changed files, restart and run the tests:
+   ```bash
+   scp Backend/app.py Backend/logic.py Backend/flash.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/logic.py /tmp/flash.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.29"
+   ```
+2. Check: in the app (Admin > Users) try to create a user with the password `pa55w0rd1234`: it must be refused as too common. A new password such as `purple-giraffe-tractor-84` is accepted. Existing passwords keep working, and the rules apply only when a password is set or changed.
+
 **Updating from 1.0.27 to 1.0.28:** **backend and firmware** (the app is unchanged).
 1. Backend:
    ```bash

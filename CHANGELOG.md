@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.29
+**Backend only** (from the review of 1.0.28). No firmware or app change.
+* **A status report with a nonsense signal strength is kept.** The ESP8266 reports +31 as its signal strength while Wi-Fi is down, and the whole report used to be thrown away, leaving the app with stale state. Now only that one field is dropped. Every other bad field still rejects the report.
+* **Stronger password rules.** Look-alike swaps are undone before the common-password check (`pa55w0rd1234`, `P@ssw0rd2024!`), a password that is one short piece repeated (`Abcdefabcdef`) is refused, and so is a run of 8 keys along a keyboard row (`1q2w3e4r5t6y`). The common list got a few well-known phrases. Existing passwords are not affected.
+* **User names must be plain ASCII to begin with.** Before, `.lower()` ran first, so the Kelvin sign K counted as `k` and a look-alike could be an alias of the same account. Applies to sign-in, the Users screen and `noyyal-admin`.
+* **Small fixes:** a stored hash is upgraded if ANY scrypt setting is weaker (a higher N no longer hides a lower p); the flash runner stops after 15 minutes (exit code 124) instead of waiting for ever; the "sign-ins without an address" counter has a lock; `noyyal-admin create-user` says "That user already exists." if two creations race, instead of a traceback.
+* Looked at and left alone: forged `X-Forwarded-For` from a local process (needs code running on the server), the sign-in lockout trade-offs (the out-of-band unblock is `noyyal-admin unblock`), a schedule skipped after a stall of over 60 s (changing the firing logic untested on the device is the bigger risk), and the points already documented. The one remaining hardware risk is a welded relay: a second relay in series from another pin would cover it (not built).
+* Tests: password cases from the review, look-alike names, rehash on any weaker setting, the flash time limit, the lock and the race handling.
+
 ## 1.0.28
 **Backend and firmware** (from the review of 1.0.27). The app is unchanged.
 * **No more rapid relay cycling.** The server refuses a Start shorter than 10 s (before: 1 s), and the controller refuses a manual Start within 10 s of the valve closing (`too_soon`) or shorter than 10 s (`too_short`). Schedules are exempt from the off time. Stop is never limited.

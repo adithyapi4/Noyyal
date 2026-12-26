@@ -184,9 +184,17 @@ def build_command(python, espota, ip, firmware):
     return [str(python), "-c", _RUNNER, str(espota), ip, str(OTA_PORT), str(firmware)]
 
 
+OTA_RUN_TIMEOUT_SEC = 900      # a real update takes under a minute; never wait for ever
+
+
 def run_espota(cmd, password):
-    """Run the update; the password goes in through standard input. Returns espota's exit code."""
-    return subprocess.run(cmd, input=password + "\n", text=True).returncode
+    """Run the update; the password goes in through standard input. Returns espota's exit code
+    (124 if it had to be stopped after OTA_RUN_TIMEOUT_SEC)."""
+    try:
+        return subprocess.run(cmd, input=password + "\n", text=True, timeout=OTA_RUN_TIMEOUT_SEC).returncode
+    except subprocess.TimeoutExpired:
+        print(f"The update did not finish within {OTA_RUN_TIMEOUT_SEC // 60} minutes and was stopped.")
+        return 124
 
 
 def describe(espota, ip, firmware):

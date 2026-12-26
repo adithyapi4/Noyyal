@@ -661,6 +661,46 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round16Tests(unittest.TestCase):
+    def test_weak_passwords_the_review_found_are_refused(self):
+        for pw in ("pa55w0rd1234", "1q2w3e4r5t6y", "Abcdefabcdef", "correcthorse1", "P@ssw0rd2024!", "Qazwsxedc1234"):
+            with self.assertRaises(ValueError, msg=pw):
+                logic.check_password_policy(pw, "bob")
+        for pw in ("purple-giraffe-tractor-84", "Tr0ub4dor&3-xylophone", "my dog eats 3 apples daily"):
+            logic.check_password_policy(pw, "bob")
+
+    def test_look_alike_user_names_are_not_aliases(self):
+        self.assertEqual(logic.parse_username("  Kevin "), ("kevin", True))
+        self.assertEqual(logic.parse_username("\u212aevin")[1], False)      # Kelvin sign
+        self.assertEqual(logic.parse_username("al\u00efce")[1], False)
+        self.assertEqual(logic.parse_username("ab")[1], False)
+        self.assertEqual(logic.parse_username("alice")[1], True)
+
+    def test_a_hash_is_rehashed_when_any_setting_is_weaker(self):
+        n, r, p = logic._SCRYPT_N, logic._SCRYPT_R, logic._SCRYPT_P
+        self.assertFalse(logic.needs_rehash(f"scrypt${n}${r}${p}$aa$bb"))
+        self.assertTrue(logic.needs_rehash(f"scrypt${n * 2}${r}${p - 1}$aa$bb"))     # higher N, lower p
+        self.assertTrue(logic.needs_rehash(f"scrypt${n // 2}${r}${p}$aa$bb"))
+
+    def test_the_update_runner_stops_after_the_time_limit(self):
+        import flash
+        import sys
+        flash.OTA_RUN_TIMEOUT_SEC, old = 1, flash.OTA_RUN_TIMEOUT_SEC
+        try:
+            code = flash.run_espota([sys.executable, "-c", "import time; time.sleep(30)"], "x")
+        finally:
+            flash.OTA_RUN_TIMEOUT_SEC = old
+        self.assertEqual(code, 124)
+
+    def test_small_races_are_closed(self):
+        import os
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "app.py")) as f:
+            self.assertIn("with _no_address_lock:", f.read())
+        with open(os.path.join(here, "manage.py")) as f:
+            self.assertIn("except sqlite3.IntegrityError", f.read())
+
+
 class Round15Tests(unittest.TestCase):
     def _ino(self):
         import os

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.42
+**Backend only** (from the review of 1.0.41). No app change, and no firmware change (only its version number).
+* **A forged firmware string can no longer flood the activity log.** Every change of a controller's reported firmware wrote a log line, and those lines are among the last to be trimmed, so thousands of forged reports could push real watering and settings history out. Now at most one "firmware changed" line an hour per system is written. Whoever needs this must hold one controller's MQTT password (LAN side).
+* **A per-system limit on status reports** (120 a minute, far more than a controller sends; the rest are dropped unread). This also stops a forged flood of status messages from causing work or watering events.
+* **The sign-in flood brake can no longer be held on for ever.** Refused attempts extended the hold each time 60 of them arrived in 10 minutes, so one address sending 6 or more requests a minute kept it on indefinitely (and the changelog and docs said 10 minutes). It now never lasts longer than one hour from when it first turned on, then switches off; a real flood turns it on again, and a single address sending junk runs into the normal 5-wrong-passwords block.
+* Docs: the one-hour limit; the catch-up behaviour after a manual Stop (documented as a known limit); the README says that an unreadable `sign_key.h` turns all network updates off.
+* Looked at and left alone: a deny-all signature verifier for an unreadable `sign_key.h` (the controller already refuses network updates in that case through two other layers, and the suggested code could not be compiled or tested here); a "stopped manually" marker for catch-up (the short-term memory does not survive a power cut, which is the case in question, and flash writes at every Stop would wear it); allowing the tailnet range through the flood brake (your phone arrives through Funnel).
+
 ## 1.0.41
 **Backend and app** (from the review of 1.0.40). No firmware change (only its version number).
 * **App: a sign-in that fails half way leaves nothing behind.** `login()` stored the tokens and the server address before loading the profile. If that last step failed on a network blip, the login screen showed an error but the next start was signed in, and the new address stayed in memory. Any failure now clears the stored session and restores the previous address.

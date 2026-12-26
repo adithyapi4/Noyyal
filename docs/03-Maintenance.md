@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.41","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.42","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -87,15 +87,15 @@ Someone who tries many made-up user names from many addresses never trips the pe
 a slow password check (32 MiB, and only 4 run at a time). So there is a global brake: when more than 60 sign-ins fail within 10 minutes
 (`GARDEN_LOGIN_FLOOD_MAX`, `GARDEN_LOGIN_FLOOD_MINUTES`), then for the next 10 minutes only addresses that **signed in successfully
 during the last 30 days** (a successful sign-in or token refresh) can try. Everyone else gets "Sign-in is limited for a few minutes" at once, without a
-password check, so your own phones, which refresh their sessions all the time, keep working. The brake stays on while refused attempts keep coming.
+password check, so your own phones, which refresh their sessions all the time, keep working. The brake stays on while refused attempts keep coming, but never longer than **one hour** from when it first turned on (six times the 10-minute hold). After that it switches off; if failures keep arriving it turns on again, and one address sending junk runs into the normal block after 5 wrong passwords.
 
 * The activity log shows "Many failed sign-ins ... only addresses that signed in during the last 30 days can try" when it starts.
 * Failed sign-ins for user names that do not exist are listed at most 20 per hour; the rest become one summary line ("N more failed sign-ins ...").
   Failures for real accounts are always listed (they are limited by the lockout anyway). The log is also capped at
   `GARDEN_AUDIT_MAX_ROWS` (200000) lines, so a flood cannot fill the disk.
 * The same trade-off applies to the per-name brake: someone failing sign-ins for `admin` can stop that account from signing in from a *new* address for a while. Phones already signed in and known addresses are not affected.
-* The cost: during an attack a **new phone or a new network** (not seen for 30 days) cannot sign in until the brake ends, at most about 10 minutes
-  after the attack stops. Already signed-in phones are not affected.
+* The cost: during an attack a **new phone or a new network** (not seen for 30 days) cannot sign in until the brake ends: about 10 minutes
+  after the attack stops, and at most one hour in total. Already signed-in phones are not affected.
 
 ## Server hardening (once)
 
@@ -193,6 +193,21 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.41 to 1.0.42:** **backend only.** No app rebuild and no flash (the app and firmware only carry the new version number).
+1. Copy the files (on your PC):
+   ```bash
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ```
+2. On the server:
+   ```bash
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK`; the health check should show `"version":"1.0.42"`. If a test fails, keep the traceback and leave the service stopped.
+
 **Updating from 1.0.40 to 1.0.41:** **backend and app** (no firmware change; the firmware version number only moves with the release, so you do not need to flash).
 1. Backend (copy on your PC, then on the server):
    ```bash
@@ -377,6 +392,8 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 3. New in the firmware: the controller reports `relayOps` and the restart reason, it keeps your setup settings, and after a soft restart it resets once and retries if the saved Wi-Fi does not connect (docs/03 Troubleshooting).
 4. App (optional): copy `App/lib` over yours and rebuild (docs/02 step 8a). It adds a "Fill in every field" message to the dialogs and re-reads your role about once a minute. To block screenshots of the sign-in and password screens, see "Optional: block screenshots" in docs/02.
 5. Checks: `noyyal-admin status <id>` shows `Firmware: 1.0.31` and the restart reason; unplug a controller and the app shows Offline within 2 minutes; run docs/08 section A2 on any controller whose relay wiring you changed.
+
+**Known limit (documented, not changed): "Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller loses power before the window ends, catch-up waters again for the time that is left. It stays within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. The reason it is not fixed: the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
 
 **Known limit (documented, not changed):** after a restart a schedule is skipped if the clock only becomes valid inside its own minute (for example power returns at 06:00:05) and "catch up after a restart" is off. The firmware treats that minute as already handled so a crash and quick restart cannot start the same run twice.
 

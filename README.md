@@ -1,4 +1,4 @@
-# Noyyal 1.0.41
+# Noyyal 1.0.42
 
 A home garden watering system you own end to end.
 
@@ -50,9 +50,9 @@ A home garden watering system you own end to end.
 ## Security summary
 
 * App to server: HTTPS (Tailscale Funnel). Sign-in with short-lived tokens; per-account lockout; **an address is blocked for 24 hours after 5 wrong passwords** (IPv6 by /64), including wrong "current password" entries; request bodies over 32 KB are refused.
-* Sign-in flood brake: if sign-ins fail in bulk (60 in 10 minutes, from anyone), only addresses that signed in during the last 30 days can try for 10 minutes, so made-up user names from many addresses cannot exhaust the server. Failed sign-ins for unknown names are logged in sampled form and the activity log has a hard size cap.
+* Sign-in flood brake: if sign-ins fail in bulk (60 in 10 minutes, from anyone), only addresses that signed in during the last 30 days can try for 10 minutes (extended while refused attempts keep coming, at most one hour in all), so made-up user names from many addresses cannot exhaust the server. Failed sign-ins for unknown names are logged in sampled form and the activity log has a hard size cap.
 * Broker: controllers connect with TLS 1.2 on the **LAN card only**, and a controller cannot take another client's MQTT client id (the backend's, for example).
-* Firmware is accepted only if signed, from the very first moment after power-on (including while the setup page is open), and the setup page's upload, erase, info and restart pages are disabled.
+* Firmware is accepted only if signed, from the very first moment after power-on (including while the setup page is open), and the setup page's upload, erase, info and restart pages are disabled. If `sign_key.h` cannot be read, the controller turns network updates off completely (USB only) and says so on the serial monitor.
 * Passwords are stored with scrypt (32 MiB, OWASP-equivalent); a signed-in user is limited to 30 Start/settings requests per minute (Stop has no request budget at all, so it is never refused; a burst of Stops for one system is published once a second at most); the public health endpoint reveals nothing but "ok".
 * Controller setup Wi-Fi (`GardenValve-Setup`) is **password protected**, and the saved controller password is never shown on the setup page.
 * Server: the database folder is private to the service user and the service runs with extra systemd restrictions (docs/03, "Server hardening").
@@ -65,4 +65,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.41 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).
+1.0.42 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

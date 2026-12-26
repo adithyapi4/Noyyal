@@ -801,12 +801,16 @@ class FloodGuard:
     """A global brake on failed sign-ins (thread safe). When more than max_fails sign-ins fail within
     window_sec, regardless of who sends them, the guard turns on for hold_sec. While it is on, the
     caller refuses sign-in attempts from addresses it does not know, before the slow password check.
-    Refused attempts that keep coming extend it."""
+    Refused attempts that keep coming extend it, but never past max_total_sec after it first turned on
+    (default: six holds): without that cap one address sending a few requests a minute could keep it on
+    for ever. After the cap it switches off; a real flood of failures simply turns it on again."""
 
-    def __init__(self, max_fails=60, window_sec=600, hold_sec=600):
+    def __init__(self, max_fails=60, window_sec=600, hold_sec=600, max_total_sec=None):
         self.max_fails, self.window_sec, self.hold_sec = max_fails, window_sec, hold_sec
+        self.max_total_sec = max_total_sec if max_total_sec is not None else 6 * hold_sec
         self._times = []
         self._until = 0.0
+        self._started = 0.0
         self._lock = threading.Lock()
 
     def _add(self, now):
@@ -821,6 +825,7 @@ class FloodGuard:
             full = self._add(now)
             if full and now >= self._until:
                 self._until = now + self.hold_sec
+                self._started = now
                 self._times = []
                 return True
             return False
@@ -830,7 +835,7 @@ class FloodGuard:
         now = time.time() if now is None else now
         with self._lock:
             if self._add(now) and now < self._until:
-                self._until = now + self.hold_sec
+                self._until = max(self._until, min(now + self.hold_sec, self._started + self.max_total_sec))
                 self._times = []
 
     def active_for(self, now=None):

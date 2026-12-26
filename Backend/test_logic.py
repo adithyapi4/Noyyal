@@ -1740,5 +1740,63 @@ class Round28Tests(unittest.TestCase):
         self.assertIn("rethrow;", login)
 
 
+class Round29Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_flood_brake_cannot_be_held_for_ever(self):
+        g = logic.FloodGuard(max_fails=60, window_sec=600, hold_sec=600)
+        for i in range(60):
+            g.failure(now=1000 + i)
+        self.assertGreater(g.active_for(now=1100), 0)
+        t = 1100.0
+        while t < 1000 + 3 * 3600:                  # one refused attempt every 8 seconds (7.5 a minute) for 3 hours
+            g.refused(now=t)
+            t += 8
+        self.assertEqual(g.active_for(now=1000 + 59 * 60 + 60 * 60), 0)     # long gone
+        self.assertEqual(g.active_for(now=1000 + 3601 + 600), 0)
+
+    def test_the_flood_brake_still_extends_inside_the_cap(self):
+        g = logic.FloodGuard(max_fails=3, window_sec=600, hold_sec=600)
+        for i in range(3):
+            g.failure(now=1000 + i)
+        for i in range(3):
+            g.refused(now=1500 + i)
+        self.assertGreater(g.active_for(now=1700), 0)
+        for i in range(3):                              # the extension never reaches past the cap
+            g.refused(now=1000 + 3500 + i)
+        self.assertLessEqual(g.active_for(now=1000 + 3500), 3602 - 3500 + 1)
+
+    def test_a_real_flood_turns_it_on_again_after_the_cap(self):
+        g = logic.FloodGuard(max_fails=3, window_sec=600, hold_sec=600, max_total_sec=1200)
+        for i in range(3):
+            g.failure(now=1000 + i)
+        self.assertEqual(g.active_for(now=1000 + 1300), 0)
+        results = [g.failure(now=3000 + i) for i in range(3)]
+        self.assertTrue(results[-1])
+        self.assertGreater(g.active_for(now=3010), 0)
+
+    def test_firmware_changes_are_logged_at_most_hourly_and_reports_are_limited(self):
+        src = self._read("app.py")
+        self.assertIn("def _audit_firmware(", src)
+        self.assertIn("bridge.on_firmware = _audit_firmware", src)
+        self.assertIn("self.report_limiter = logic.RateLimiter(", src)
+        self.assertIn("if not self.report_limiter.allow(dev):", src)
+        ns = {}
+        fn = src[src.index("def _audit_firmware("):src.index("bridge.on_firmware = _audit_firmware")]
+        lines = []
+        import time as _t
+        ns.update({"audit": lambda *a, **k: lines.append((a, k)), "time": _t})
+        exec("_fw_audited = {}\n" + fn, ns)
+        for i in range(2000):
+            ns["_audit_firmware"]("g1", "1.0.%d" % i, "1.0.%d" % (i + 1))
+        self.assertEqual(len(lines), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

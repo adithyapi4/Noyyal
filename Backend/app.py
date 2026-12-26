@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.41"
+VERSION = "1.0.42"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -280,6 +280,9 @@ class Bridge:
         self.actors = {}        # system id -> (username, "on" | "off", time) of the last button press
         self.commands = {}      # system id -> {command id: entry} (the 5 most recent)
         self.fw_seen = {}       # system id -> last firmware version reported
+        # A controller reports every 30 s and on every change. Someone holding one controller's MQTT password
+        # could send thousands a second; beyond this many a minute the extra reports are dropped unread.
+        self.report_limiter = logic.RateLimiter(max_events=120, window_sec=60, max_keys=2000)
         self.on_ack = None      # called with (id, entry) when a controller answers a command
         self.on_firmware = None # called with (id, old, new) when the reported firmware changes
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="garden-backend")
@@ -370,6 +373,8 @@ class Bridge:
         if kind == "ack":
             if self.on_ack:
                 self.on_ack(dev, dict(entry))
+            return
+        if not self.report_limiter.allow(dev):
             return
         with self.lock:
             state = logic.sanitize_state(logic.parse_json(payload))
@@ -644,8 +649,21 @@ def _heal_config_version(dev, state):
 bridge.on_report = _on_report
 bridge.on_forget = notifier.forget
 bridge.on_ack = _audit_ack
-bridge.on_firmware = lambda dev, old, new: audit("controller", "firmware_changed", dev,
-                                                 **{"from": old, "to": new})
+_fw_audited = {}    # system id -> when the activity log last got a "firmware changed" line for it
+
+
+def _audit_firmware(dev, old, new):
+    """One line an hour per system: a forged flood of changing version strings must not push real history out."""
+    now = time.monotonic()
+    if now - _fw_audited.get(dev, -3600.0) < 3600:
+        return
+    if len(_fw_audited) > 2000:
+        _fw_audited.clear()
+    _fw_audited[dev] = now
+    audit("controller", "firmware_changed", dev, **{"from": old, "to": new})
+
+
+bridge.on_firmware = _audit_firmware
 
 
 def broker_user(action, dev_id, password=None):

@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.30)
+# 4. API reference (Noyyal 1.0.31)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -47,7 +47,8 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.30", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.31", "time_ok": true, "reported_at": 1790000000.5,
+    "relay_ops": 14, "reset_reason": "power_on"
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -55,7 +56,11 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 ```
 
 * `notify`: the caller's own switch for this system (default true).
-* `status.online`: `true`/`false`, or `null` if the controller was never seen. `valve`: `"on"`/`"off"`/`null`.
+* `status.online`: `true` only while the controller's last report is at most 90 seconds old (it reports every 30 s). A retained "online" message from the broker is not enough: after a
+  hard broker crash or a power cut it outlives a dead controller. `false` = the broker says offline, or the last report is older than that. `null` = nothing known yet, or a stored report whose age is unknown
+  (it clears within 30 s when the controller is alive).
+* `status.relay_ops`: how many times the controller's firmware has changed the relay output since it last restarted. If the relay clicks while this number stands still, the firmware is not doing it (hardware: docs/03 troubleshooting).
+  `status.reset_reason`: why the last restart happened: `power_on`, `restart`, `reset_pin`, `hw_watchdog`, `soft_watchdog`, `exception`. Both are `null` for older firmware. `valve`: `"on"`/`"off"`/`null`.
   `source`: why it is on: `manual`, `schedule`, `catchup`. `last`: why it last closed: `timeout`, `manual_off`, `boot`, `ota`...
   `config_applied`: the controller has confirmed the latest `config.version`.
   `daily_left_sec`: water still allowed in the next 24 hours (`config.max_daily_sec` minus what the controller used), or `null` if not reported.
@@ -123,7 +128,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin (`limit` 1 to 500; `before` 0 or more; other values: 422) | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.30","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.31","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

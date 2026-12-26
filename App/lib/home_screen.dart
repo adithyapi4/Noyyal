@@ -37,9 +37,13 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  int _ticks = 0;
+
   Future<void> _load() async {
     try {
-      if (Api.instance.me == null) await Api.instance.loadMe();
+      // The role is re-read about once a minute (and after every screen), so an admin demoted on the server
+      // stops seeing the admin screens without restarting the app.
+      if (Api.instance.me == null || _ticks++ % 12 == 0) await Api.instance.loadMe();
       final list = await Api.instance.devices();
       if (!mounted) return;
       setState(() {
@@ -63,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => DeviceScreen(initial: d)));
     if (!mounted) return;
     _poller.resume();
+    _ticks = 0;
     _load();
   }
 
@@ -71,6 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AdminScreen()));
     if (!mounted) return;
     _poller.resume();
+    _ticks = 0;
     _load();
   }
 

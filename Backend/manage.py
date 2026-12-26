@@ -215,6 +215,36 @@ def load_env(path="/etc/garden/backend.env"):
             os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
+def cmd_status(a):
+    """What the broker last heard from one controller (also useful while the backend is stopped)."""
+    import flash
+    db.init()
+    with db.connect() as con:
+        row = con.execute("SELECT id, name FROM devices WHERE id=?", (a.device_id,)).fetchone()
+    if not row:
+        sys.exit(f"No such system: {a.device_id}  (see: manage.py list)")
+    mqtt = (os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1"), os.environ.get("GARDEN_MQTT_PORT", "1883"),
+            os.environ.get("GARDEN_MQTT_USER", "backend"), os.environ.get("GARDEN_MQTT_PASS", ""))
+    if not mqtt[3]:
+        sys.exit("GARDEN_MQTT_PASS is not set in /etc/garden/backend.env")
+    try:
+        state, online = flash.read_status(row["id"], *mqtt)
+    except flash.FlashError as e:
+        sys.exit(str(e))
+    print(f"System   : {row['name']} ({row['id']})")
+    print(f"Broker says: {online or 'nothing stored'}")
+    if not state:
+        return
+    ts = state.get("ts")
+    age = f"{int(time.time() - ts)} s ago" if isinstance(ts, (int, float)) and ts > 1700000000 else "unknown (no clock)"
+    print(f"Last report: {age}   (a live controller reports every 30 s)")
+    for key, label in (("fw", "Firmware"), ("valve", "Valve"), ("last", "Last reason"), ("uptime", "Uptime (s)"),
+                       ("rst", "Last restart"), ("relayOps", "Relay changes since boot"), ("rssi", "Wi-Fi signal"),
+                       ("heap", "Free memory")):
+        if key in state:
+            print(f"{label:<25}: {state[key]}")
+
+
 def cmd_flash(a):
     """Push a new firmware to one controller over the LAN."""
     import flash
@@ -330,6 +360,9 @@ def main():
         s.set_defaults(fn=fn)
 
     sub.add_parser("list").set_defaults(fn=cmd_list)
+    s = sub.add_parser("status", help="what the broker last heard from one controller")
+    s.add_argument("device_id")
+    s.set_defaults(fn=cmd_status)
     f = sub.add_parser("flash", help="push a SIGNED firmware (.bin.signed) to a controller over the LAN")
     f.add_argument("device_id")
     f.add_argument("firmware", help="the signed file, <sketch>.ino.bin.signed (docs/05)")

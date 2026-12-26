@@ -54,19 +54,18 @@
 #include <Updater.h>
 #include <vector>
 
-// ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.30"
+// ======================= VERSION AND LIMITS =======================
+#define FW_VERSION "1.0.31"
 
-// 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
-// 0 = internet NTP only (the default, works without any setup on the server).
-#define USE_SERVER_NTP 0
-
-const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
-const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
-// 1 = for an ACTIVE-LOW module that will not switch fully off from 3.3 V (green LED stays lit or dim, relay stays in):
-//     "off" leaves the pin floating, so the module's own pull-up holds the relay off. Use with RELAY_ON_LEVEL = LOW.
-// 0 = normal push-pull drive (the default).
-#define RELAY_FLOAT_OFF 0
+// YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
+// That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
+// It defines: RELAY_PIN, RELAY_ON_LEVEL, RELAY_FLOAT_OFF, PORTAL_PIN, USE_SERVER_NTP, WIFI_CONNECT_TIMEOUT_SEC
+// and SETUP_AP_PASSWORD.
+#if __has_include("device_config.h")
+#include "device_config.h"
+#else
+#error "device_config.h is missing. Copy device_config.example.h to device_config.h next to this sketch and edit it (docs/06)."
+#endif
 
 const uint32_t DEFAULT_MAX_RUN_SEC = 900;    // MAX WATER TIME used until the server sends one (15 min)
 const uint32_t MIN_MAX_RUN_SEC     = 10;     // config values below this are rejected
@@ -80,23 +79,15 @@ const uint32_t DAILY_WINDOW_SEC      = 86400;         // "per day" = any rolling
 
 const uint8_t  MAX_EVERY_DAYS      = 30;     // "every N days" schedules (keep in sync with MAX_EVERY in Backend/logic.py)
 const int      DEFAULT_TZ_MIN      = 330;    // India (UTC+5:30); also changeable via config "tzMin"
-const uint8_t  PORTAL_PIN          = D5;     // hold to GND while powering on to force the setup portal
 const uint32_t HEARTBEAT_MS        = 30000;
-
-// How long to keep trying the saved home Wi-Fi at power-on before showing the setup network.
-// Set it longer than your router needs to start (yours: about 150 s).
-const uint16_t WIFI_CONNECT_TIMEOUT_SEC = 240;
-
-// Password of the controller's own setup Wi-Fi ("GardenValve-Setup"). REQUIRED: 8 to 63 characters,
-// the sketch will not compile while it is empty. You type it on your phone when you join the setup Wi-Fi.
-// Anyone who joins that Wi-Fi can reconfigure the controller, so make it long and keep it private.
-const char SETUP_AP_PASSWORD[] = "";
 // ==========================================================
 
 static_assert(sizeof(SIGN_PUBKEY) >= 200,    // a real RSA public key in PEM form is far longer (about 270 to 1700)
               "sign_key.h is empty or too short to be a public key. Create the firmware signing key pair (docs/05) and paste the whole public.key into sign_key.h.");
 static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
-              "Set SETUP_AP_PASSWORD (8 to 63 characters) in the EDIT THESE block");
+              "Set SETUP_AP_PASSWORD (8 to 63 characters) in device_config.h");
+static_assert(CONFIG_CHECKED == 1,
+              "Open device_config.h, set your pins, relay level and passwords, then set CONFIG_CHECKED to 1");
 
 struct Schedule {
   bool     en   = false;
@@ -148,7 +139,10 @@ const char*  lastReason = "boot";
 // ------------------------------------------------------------
 // Relay / valve
 // ------------------------------------------------------------
+uint32_t relayOps = 0;    // how many times THIS firmware changed the relay output since boot (reported in the state)
+
 void relayOff() {
+  relayOps++;
 #if RELAY_FLOAT_OFF
   pinMode(RELAY_PIN, INPUT);
 #else
@@ -160,6 +154,7 @@ void relayOff() {
 
 void relayWrite(bool on) {
   if (!on) { relayOff(); return; }
+  relayOps++;
   digitalWrite(RELAY_PIN, RELAY_ON_LEVEL);
   pinMode(RELAY_PIN, OUTPUT);
   digitalWrite(RELAY_PIN, RELAY_ON_LEVEL);
@@ -196,7 +191,7 @@ uint32_t pendingSec = 0;                     // > 0 while the valve is open: the
 struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[MAX_RUNS]; };
 // The update bootloader (eboot) keeps its command in the upper part of the RTC user area. Staying within the first
 // 64 words (256 bytes) keeps this budget clear of it.
-static_assert(sizeof(RtcBudget) <= 256, "RtcBudget must stay within the first 64 RTC words");
+static_assert(sizeof(RtcBudget) <= 252, "RtcBudget must stay within the first 63 RTC words (word 63 holds the Wi-Fi retry marker)");
 
 // (No custom type in the signature: the Arduino IDE puts the prototypes of all functions above every struct.)
 uint32_t rtcCrc(const uint8_t *p, size_t n) {
@@ -274,6 +269,20 @@ uint32_t remainingSec() {
   return left < b ? left : b;
 }
 
+// Why the last restart happened, in a few characters (the state report and the serial log use it).
+const char* resetReasonText() {
+  switch (ESP.getResetInfoPtr()->reason) {
+    case REASON_DEFAULT_RST:      return "power_on";
+    case REASON_WDT_RST:          return "hw_watchdog";
+    case REASON_EXCEPTION_RST:    return "exception";
+    case REASON_SOFT_WDT_RST:     return "soft_watchdog";
+    case REASON_SOFT_RESTART:     return "restart";
+    case REASON_DEEP_SLEEP_AWAKE: return "deep_sleep";
+    case REASON_EXT_SYS_RST:      return "reset_pin";
+    default:                      return "other";
+  }
+}
+
 void publishState() {
   if (!mqtt.connected()) return;
   JsonDocument d;
@@ -289,6 +298,8 @@ void publishState() {
   d["rssi"]         = WiFi.RSSI();
   d["ip"]           = WiFi.localIP().toString();
   d["uptime"]       = millis() / 1000;
+  d["relayOps"]     = relayOps;                      // if the relay clicks while this stands still, it is not the firmware
+  d["rst"]          = resetReasonText();             // why the last restart happened
   d["fw"]           = FW_VERSION;
   d["heap"]         = ESP.getFreeHeap();            // watch these for a week: a slow fall means a leak (docs/08)
   d["maxBlock"]     = ESP.getMaxFreeBlockSize();
@@ -699,6 +710,22 @@ void checkSchedules() {
 // ------------------------------------------------------------
 // Wi-Fi + setup portal
 // ------------------------------------------------------------
+// After an update or any soft restart the ESP8266's radio sometimes cannot join the saved Wi-Fi until the chip has had a
+// real reset (seen on two controllers right after a network update; a power-cycle cured it). So after a soft restart
+// the saved network gets a short first try WITHOUT the setup network; if that fails, the controller resets itself once
+// and then tries the normal way (long wait, then the setup network). The marker lives in the last of the 64 RTC words
+// that the daily budget stays within; it is read back before the reset, so a marker that cannot be stored means no reset
+// (never a reset loop), and it is cleared as soon as it has been seen.
+const uint32_t WIFI_RETRY_MARK = 0x57465231;          // "WFR1"
+const uint32_t WIFI_RETRY_BLOCK = 63;
+const uint16_t WIFI_FIRST_TRY_SEC = 30;
+
+bool wifiRetryMarkSet() {
+  uint32_t v = 0;
+  return ESP.rtcUserMemoryRead(WIFI_RETRY_BLOCK, &v, sizeof(v)) && v == WIFI_RETRY_MARK;
+}
+void wifiRetryMark(uint32_t v) { ESP.rtcUserMemoryWrite(WIFI_RETRY_BLOCK, &v, sizeof(v)); }
+
 void startWifi(bool forcePortal) {
   WiFi.mode(WIFI_STA);
   WiFiManager wm;
@@ -724,8 +751,31 @@ void startWifi(bool forcePortal) {
       wm.server->on(uri, HTTP_ANY, [&wm]() { wm.server->send(404, "text/plain", "Not found"); }, []() {});
   });
 
-  bool ok = forcePortal ? wm.startConfigPortal("GardenValve-Setup", SETUP_AP_PASSWORD)
-                        : wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
+  bool ok;
+  if (forcePortal) {
+    ok = wm.startConfigPortal("GardenValve-Setup", SETUP_AP_PASSWORD);
+  } else {
+    bool retried = wifiRetryMarkSet();
+    if (retried) wifiRetryMark(0);                         // seen: the normal way from here on
+    bool firstTry = !retried && ESP.getResetInfoPtr()->reason == REASON_SOFT_RESTART;
+    if (firstTry) {
+      wm.setEnableConfigPortal(false);                     // no setup network on this attempt
+      wm.setConnectTimeout(WIFI_FIRST_TRY_SEC);
+      Serial.println("Soft restart: short first try of the saved Wi-Fi");
+    }
+    ok = wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
+    if (!ok && firstTry) {
+      wifiRetryMark(WIFI_RETRY_MARK);
+      if (wifiRetryMarkSet()) {
+        Serial.println("Saved Wi-Fi did not connect after a soft restart: resetting once and trying again");
+        delay(300);
+        ESP.reset();
+      }
+      wm.setEnableConfigPortal(true);                      // could not store the marker: no reset, do it the normal way
+      wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_SEC);
+      ok = wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
+    }
+  }
   if (!ok) {
     Serial.println("Wi-Fi/portal failed, restarting");
     delay(500);
@@ -823,6 +873,7 @@ void setup() {
   budgetRestore();   // the daily water budget survives a crash or a reset (not a power cut)
   Serial.println();
   Serial.println("Garden valve controller " FW_VERSION);
+  Serial.printf("Last restart: %s\n", resetReasonText());
 
   installSignatureCheck();      // before anything can accept an upload (including the setup portal)
 

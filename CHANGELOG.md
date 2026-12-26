@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.31
+**Backend, firmware and a small app update** (from the 1.0.30 review, and the overnight flood of 7 Dec: a relay that kept clicking while the app said the valve was closed).
+* **A dead controller no longer looks online.** The app trusted the broker's retained "online" message, which survives a hard broker crash or a power cut. A controller is now online only while its last report is at most 90 s old (it reports every 30 s). A stored report of unknown age shows "Waiting" until the next heartbeat. Start is not offered for an offline controller.
+* **Your pins and passwords moved to `device_config.h`** (copy `device_config.example.h`). Updates never overwrite it, so placeholder pins can never come back, and `SETUP_AP_PASSWORD` is no longer in the `.ino`. The sketch refuses to compile until `CONFIG_CHECKED` is set to 1. A `.gitignore` lists the private files.
+* **Relay diagnostics.** The controller reports `relayOps` (how often the firmware changed the relay since boot) and the restart reason. New `noyyal-admin status <id>` shows them: a relay that clicks while the counter stands still is hardware, not firmware. Also in `/api` status as `relay_ops` and `reset_reason`.
+* **Wi-Fi after a network update.** Two controllers dropped into setup mode right after an update and connected after a power-cycle. After a soft restart the controller now tries the saved Wi-Fi for 30 s, and if that fails it resets once and tries again the normal way. The marker lives in RTC word 63 and is read back before the reset, so it cannot loop.
+* **Docs for the relay's off state:** `RELAY_FLOAT_OFF 1` only works with a module that has its own pull-up; how to test it, an NPN stage for modules that do not, a "relay is silent when off" test with a soak test (docs/08 A2), the independent cutoff options (docs/03), and a troubleshooting row for a relay that clicks by itself.
+* App: a message when a form is submitted with a blank field; the role is re-read about once a minute; optional screenshot blocking (docs/02 step 8b).
+* Documented, not changed: a schedule can be skipped when the clock becomes valid inside its own minute (catch-up off); a sign-in lockout trade-off; schedules shorter than 10 s (left as before).
+* Known after this release: the relay is still driven directly by one GPIO. Whether the 1.0.30 relay chatter was the supply, the module's floating input or something else is not established; the diagnostics above exist to find out. It does not replace the independent cutoff.
+
 ## 1.0.30
 **Backend, firmware and a Mosquitto drop-in** (from the review of 1.0.29 and a real outage on 6 Dec). The app is unchanged.
 * **Mosquitto now survives a reboot.** After the Sunday upgrade-and-reboot the broker started 4 s after power-up, before the LAN card had its address, exited with "Interface enp4s0 does not support IPv4 configuration", and systemd gave up after 5 tries in one second. Nothing reached the app (both systems showed "Waiting for the system") and no notices were sent until it was started by hand. New `deploy/mosquitto-wait-for-network.conf` waits for the network and retries every 5 s without limit. Installed in docs/01 step 3b; update steps in docs/03.

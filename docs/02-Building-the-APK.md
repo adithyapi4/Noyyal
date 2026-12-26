@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.30+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.31+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -195,7 +195,7 @@ cannot be installed over the old app.
    Leave alone: the whole `android\` folder (signing setup, `key.properties`, `google-services.json`), the keystore file, and `pubspec.yaml`
    except for step 3. The package's `App\android-res` folder only matters for a brand new project (section 3); an existing project
    already has those files.
-3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.30+5`. The number after `+`
+3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.31+5`. The number after `+`
    must be higher than the one you built last time (the part before it is just the name shown in the app).
 4. Build:
    ```powershell
@@ -214,6 +214,28 @@ If Android says the app cannot be installed over the old one, the APK was signed
 `android\key.properties` still points to your original keystore, and that `flutter build` did not create a new debug-signed APK.
 
 Packages that change only the backend or the firmware (see the update section of docs/03 for that version) need no new APK.
+
+## 8b. Optional: block screenshots
+
+To keep the app out of screenshots, screen recordings and the recent-apps preview (the sign-in and password screens show credentials), add one line to the Android activity.
+Open `android/app/src/main/kotlin/com/example/noyyal/MainActivity.kt` and make it:
+
+```kotlin
+package com.example.noyyal
+
+import android.os.Bundle
+import android.view.WindowManager
+import io.flutter.embedding.android.FlutterActivity
+
+class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+    }
+}
+```
+
+This applies to the whole app, so you cannot screenshot any screen of it either. Rebuild as in step 7. Skip it if you want screenshots.
 
 ## 9. If something goes wrong
 

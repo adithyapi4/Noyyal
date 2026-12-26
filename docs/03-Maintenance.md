@@ -7,12 +7,16 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.30","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.31","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
 tailscale funnel status                                       # is it published?
+noyyal-admin status g1234abcd                                 # what the broker last heard from one controller (also while the backend is stopped)
 ```
+
+`noyyal-admin status` shows the age of the last report (a live controller reports every 30 s), the firmware, uptime, why it last restarted and **how many times its firmware has
+changed the relay since boot**. If the relay clicks while that number stands still, the firmware is not doing it (see Troubleshooting).
 
 Start, stop, restart: `sudo systemctl start|stop|restart garden-backend` (or `mosquitto`).
 Restarting the backend is safe: controllers keep their schedules and keep working.
@@ -176,6 +180,31 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.30 to 1.0.31:** **backend, firmware and the app** (the app change is small and optional). The firmware needs a one-time change on your side: your settings move to a file of their own.
+1. Backend (on the server), the same way as before:
+   ```bash
+   scp Backend/app.py Backend/logic.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/logic.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.31"
+   noyyal-admin status g1234abcd                                                           # replace with your system id
+   ```
+   The test run should end in `OK`. A controller that is switched off now shows **Offline** within 90 seconds, even if the broker still says "online".
+2. Firmware: **new in 1.0.31, your pins and passwords are no longer inside `garden_valve.ino`.** Before you build:
+   * In `Firmware/garden_valve/`, copy `device_config.example.h` to `device_config.h`.
+   * Edit `device_config.h` with YOUR values from your current build: `RELAY_PIN`, `RELAY_ON_LEVEL`, `RELAY_FLOAT_OFF`, `PORTAL_PIN`, `USE_SERVER_NTP`, `WIFI_CONNECT_TIMEOUT_SEC`, and `SETUP_AP_PASSWORD` (the same one as now, copy it from your edited `.ino`).
+   * Set `CONFIG_CHECKED` to `1`. The sketch refuses to compile while it is `0`.
+   * Use your own `server_key.h` and `sign_key.h` as before, and Flash Size **4MB (FS:1MB OTA:~1019KB)**.
+   * From now on you keep `device_config.h`, and a new project version never overwrites it. **Do not flash until the relay pin, level and float-off lines match your build exactly**; a wrong relay level or pin can hold the valve open.
+   * Then build, sign and `noyyal-admin flash <id> /tmp/<file>.bin`. The first update to 1.0.31 resets the daily water record once (a flash always does).
+3. New in the firmware: the controller reports `relayOps` and the restart reason, it keeps your setup settings, and after a soft restart it resets once and retries if the saved Wi-Fi does not connect (docs/03 Troubleshooting).
+4. App (optional): copy `App/lib` over yours and rebuild (docs/02 step 8a). It adds a "Fill in every field" message to the dialogs and re-reads your role about once a minute. To block screenshots of the sign-in and password screens, see "Optional: block screenshots" in docs/02.
+5. Checks: `noyyal-admin status <id>` shows `Firmware: 1.0.31` and the restart reason; unplug a controller and the app shows Offline within 2 minutes; run docs/08 section A2 on any controller whose relay wiring you changed.
+
+**Known limit (documented, not changed):** after a restart a schedule is skipped if the clock only becomes valid inside its own minute (for example power returns at 06:00:05) and "catch up after a restart" is off. The firmware treats that minute as already handled so a crash and quick restart cannot start the same run twice.
+
 **Updating from 1.0.29 to 1.0.30:** **backend, firmware and the Mosquitto drop-in** (the app is unchanged).
 1. Mosquitto (do this first; it is the fix for "Waiting for the system" after a reboot):
    ```bash
@@ -375,6 +404,22 @@ can change or delete lines, and the size limits delete the oldest. For a copy no
 
 The activity log keeps a line saying it existed (name only). `noyyal-admin audit-purge` removes log lines if you want that too.
 
+## Independent cutoff
+
+Everything above is software. A relay that is not held off, a welded contact or a wiring fault would leave the valve open and the controller cannot see it (it only knows what it
+told the relay). A cheap independent cutoff limits the damage to a known window. Pick one:
+
+* **A. A 12 V DC time switch in series with the valve's + wire** (best). A programmable time-of-day switch module with its own clock and a relay rated for at least 3 A DC.
+  Program it to close only in your watering windows, for example 06:00 to 06:30. The controller stays powered all night, so its clock and daily water record are not reset.
+  It needs a small wiring change on the valve's + line.
+* **B. A second small 12 V adapter for the valve only**, plugged into a timer plug or a Wi-Fi smart plug with a schedule and an auto-off or countdown setting. The existing adapter keeps
+  powering the controller. A smart plug can also be switched off remotely when you are away; its app is an extra dependency.
+* **C. A mains timer on the shared adapter** (simplest, stopgap only). It also cuts the controller: every nightly cut resets the daily water record, and after each power-up the controller
+  needs the internet again for the time before it can start a schedule.
+
+Whichever you use: check the valve's current on its label (0.3 to 1 A is usual, with a higher switch-on surge) and leave margin, make the window slightly longer than your longest
+scheduled run and no longer, and **test that the valve cannot open outside the window** by pressing Start in the app at a time the timer has it cut.
+
 ## Daily water limit
 
 Every system has a **maximum water per day** (admin setting, default **3 hours**): the valve may be open at most that long in total in any 24 hours,
@@ -421,6 +466,9 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | Symptom | Likely cause and fix |
 |---|---|
 | A controller shows offline for a long time after you changed the router's Wi-Fi name or password | It keeps trying the old details and keeps watering from its stored schedules (its clock keeps running), but it never reopens its setup page by itself, on purpose: a restart would lose its clock and skip waterings. Power-cycle it (unplug, plug in): after about 4 minutes without a connection the `GardenValve-Setup` Wi-Fi appears, and you enter the new details (docs/06 step 6). |
+| The relay clicks on and off by itself while the app says the valve is closed (or the valve was found open with no log) | **Close the tap and unplug the valve's 12 V first.** Run `noyyal-admin status <id>` twice a minute apart: if `Relay changes since boot` stands still, the firmware is not toggling it. Check the 5 V at the module (UCC to GND) and the voltage at IN to GND while it happens; a floating input (`RELAY_FLOAT_OFF 1` on a module without a pull-up), a sagging 5 V rail or a shared-ground spike are the usual causes (docs/06 "Relay off state"). Do not reconnect the valve until docs/08 section A2 passes, and fit an independent cutoff (above). |
+| A controller comes back in setup mode (`GardenValve-Setup`) right after a network update, but connects after a power-cycle | Seen on the ESP8266 after a soft restart. From 1.0.31 the controller handles it itself: after a soft restart it tries the saved Wi-Fi for 30 s, and if that fails it resets once and tries again the normal way. Unplugging it for 10 seconds does the same by hand. If it still opens setup mode, the Wi-Fi details really are wrong or the router is out of reach. |
+| A controller shows Offline in the app though the broker still says "online" | Intended since 1.0.31: the app trusts a controller only while its last report is under 90 s old. A dead controller after a hard broker crash or a power cut no longer looks online. |
 | After a reboot or power cut both systems stay on "Waiting for the system" and no notices arrive | Mosquitto did not start (the LAN card had no address yet) and systemd gave up. Check `systemctl status mosquitto`; start it with `sudo systemctl reset-failed mosquitto; sudo systemctl start mosquitto`, then install the drop-in from docs/01 step 3b (wait for the network, retry every 5 s) so it never needs doing by hand. The controllers kept watering from their stored schedules meanwhile, but nothing could be reported while the broker was down. |
 | "Wait about 10 seconds" / "A run must be at least 10 seconds" | New in 1.0.28: a manual Start is refused for 10 s after the valve closed, and a run shorter than 10 s is refused, to spare the relay and valve. |
 | App cannot sign in, "secure connection failed" | Funnel off or wrong address: check `tailscale funnel status` and `/api/health` from a phone on mobile data |

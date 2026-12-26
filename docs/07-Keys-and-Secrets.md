@@ -12,7 +12,7 @@ Everything secret in Noyyal, in one place: what it is, how to create it, where i
 | User passwords | Yes | The admin / the user | Database (scrypt hash) | Reset them (admin or `noyyal-admin set-password`) | With the database |
 | **Broker TLS key** `garden.key` | **Yes** | `sudo garden-make-cert` | `/etc/mosquitto/certs/garden.key` | **New key and re-flash every controller** | **Yes** |
 | Broker public key `server_key.h` | No | Printed by `garden-make-cert` | Firmware folder, inside every controller | Print again from the server | Keep with the firmware |
-| Setup Wi-Fi password `SETUP_AP_PASSWORD` | Yes | You choose it (`openssl rand -hex 8`) | Firmware (`garden_valve.ino`) | Flash over USB with a new one | Keep in your notes |
+| Setup Wi-Fi password `SETUP_AP_PASSWORD` | Yes | You choose it (`openssl rand -hex 8`) | Your `device_config.h` (next to the sketch) | Flash over USB with a new one | Keep with the firmware keys |
 | **Firmware signing key** `private.key` | **Yes** | `openssl genrsa` (docs/05) | Your PC only | **New pair and re-flash every controller over USB** (or, if the old key is still safe, rotate it over the network: docs/05, "Key rotation") | **Yes, two places** |
 | Firmware signing public key `sign_key.h` | No | `openssl rsa -pubout` | Firmware folder, inside every controller | Derive it again from `private.key` | Keep with the firmware |
 | OTA password | none | Not stored: the backend makes a one-time password for every update | nowhere | n/a | n/a |
@@ -105,7 +105,7 @@ openssl rsa -in private.key -outform PEM -pubout -out public.key  # not secret: 
 ### Setup Wi-Fi password
 
 `SETUP_AP_PASSWORD` protects the controller's own setup network (`GardenValve-Setup`). Anyone who joins it can reconfigure the controller, so
-treat it like a password to the controller. It sits in the firmware, so keep the edited `.ino` out of git and out of anything you share (section 8).
+treat it like a password to the controller. It sits in your `device_config.h` (and so inside every controller), so keep that file out of git and out of anything you share (section 8).
 To change it, flash the controller over USB with the new value.
 
 ## 6. Firebase (notifications): which JSON files to keep
@@ -147,6 +147,6 @@ a password manager plus an encrypted USB stick). It is not needed on the server.
 
 ## 8. What never to share or commit
 
-`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, `private.key` (firmware signing), your edited `garden_valve.ino` (it holds `SETUP_AP_PASSWORD`), any database backup
-(it contains password hashes and the activity log). If you put the project in git, add these to `.gitignore`:
-`key.properties`, `*.jks`, `*.env`, `*service-account*.json`, `garden.key`, `private.key`.
+`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, `private.key` (firmware signing), your `device_config.h` (it holds `SETUP_AP_PASSWORD`), any database backup
+(it contains password hashes and the activity log). The project's `.gitignore` already lists `device_config.h`, `server_key.h`, `sign_key.h`, `*.key`, `*.pem`, `*.signed`, `*.env`,
+`*service-account*.json` and the database files; if you add the Flutter project to git, also ignore `key.properties` and `*.jks`.

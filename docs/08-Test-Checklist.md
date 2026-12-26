@@ -11,6 +11,15 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Pull the controller's power during a run: valve closed after power returns, watering does not resume (catch-up off).
 - [ ] Turn off the server or Wi-Fi during a run: the valve still closes at the timer.
 - [ ] Press Start while the controller is offline: the app says the system is offline.
+- [ ] Unplug a controller and wait 2 minutes: the app shows it **Offline** and Start is not offered (this must also hold after a server restart; it no longer depends on the broker's last-will message).
+
+## A2. The relay is silent when off (do this before the valve is connected, and again after any wiring change)
+- [ ] Valve disconnected, controller powered, relay off: **no clicking at all** for 10 minutes. Listen, and watch the relay's green LED.
+- [ ] Press Start and Stop 20 times (leave more than 10 s between presses): exactly one click on and one click off each time, and nothing in between.
+- [ ] Leave it powered for 24 hours in the place it will live. No click at all, and `noyyal-admin status <id>` shows `Relay changes since boot` equal to 2 x the number of presses (plus 1 for the boot).
+- [ ] If the relay ever clicks while `Relay changes since boot` stands still, it is the hardware (supply, module or wiring), not the firmware: do not connect the valve.
+- [ ] Reconnect the valve only when all of the above is clean, and stay for the first real run: Stop must close the water and the relay must stay silent afterwards.
+- [ ] With the independent cutoff fitted (docs/03), try a Start outside its window: the valve must not open.
 
 ## B. Command acknowledgements
 - [ ] Start shows "Sent...", then "Confirmed by the controller".

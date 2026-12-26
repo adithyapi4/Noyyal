@@ -1,15 +1,16 @@
-# Firmware (Noyyal 1.0.30)
+# Firmware (Noyyal 1.0.31)
 
 Open `garden_valve/garden_valve.ino` in the Arduino IDE (the folder name must stay `garden_valve`).
 Before it compiles you must:
 1. replace `garden_valve/server_key.h` with the one printed by `sudo garden-make-cert` on the server;
 2. make the firmware signing key pair and paste the **public** key into `garden_valve/sign_key.h` (docs/06 step 2b; docs/05 A1). Keep `private.key` safe, outside this folder;
-3. set `SETUP_AP_PASSWORD` (8 to 63 characters): the password of the controller's own setup Wi-Fi;
-4. set `RELAY_PIN` / `RELAY_ON_LEVEL` for your wiring.
+3. copy `garden_valve/device_config.example.h` to `garden_valve/device_config.h` and edit the copy: `RELAY_PIN`, `RELAY_ON_LEVEL`, `RELAY_FLOAT_OFF`, `PORTAL_PIN`,
+   `WIFI_CONNECT_TIMEOUT_SEC`, `USE_SERVER_NTP` and `SETUP_AP_PASSWORD` (8 to 63 characters: the password of the controller's own setup Wi-Fi). Then set `CONFIG_CHECKED` to `1`.
 
-Also in the EDIT THESE block: `DEFAULT_MAX_RUN_SEC`, `DEFAULT_MAX_DAILY_SEC` (3 h) and `WIFI_CONNECT_TIMEOUT_SEC` (240 s: longer than your router needs to start).
+`device_config.h` is your own file: **an update of the project never contains it**, so the sketch can never go back to placeholder pins (that is what the example file and the
+`CONFIG_CHECKED` guard are for). Keep it with your keys. It holds the setup password: do not commit or share it (the `.gitignore` in the project lists it).
+
+Also in `garden_valve.ino` itself: `DEFAULT_MAX_RUN_SEC` and `DEFAULT_MAX_DAILY_SEC` (3 h).
 There is no OTA password any more: network updates are opened by the server for each update (docs/05) and need a signed `.bin.signed`.
-
-The edited `.ino` holds `SETUP_AP_PASSWORD`: do not commit or share it.
 
 Guides: docs/06-USB-Flashing-Guide.md and docs/05-OTA-Guide.md.

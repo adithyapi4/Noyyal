@@ -359,10 +359,28 @@ def device_config_payload(ver, max_run_sec, tz_min, schedules, catch_up=False,
 
 
 # ------------------------------------------------------------------- status
+# A controller reports every 30 s. A retained "online" message outlives a dead controller (a hard broker crash
+# or a power cut publishes no last will), so "online" is only believed while the last report is this fresh.
+STALE_ONLINE_SEC = 90
+
+
+def _online_flag(online, state, reported_at, now):
+    """True / False, or None while nothing is known."""
+    if online is None:
+        return None
+    if online != "online":
+        return False
+    if not state:
+        return True                       # no report at all to judge by
+    if reported_at is None:
+        return None                       # a stored report of unknown age: wait for a live heartbeat (within 30 s)
+    return (now - reported_at) <= STALE_ONLINE_SEC
+
+
 def build_status(state, online, reported_at, cfg_ver, now):
     """Turn what the device last reported into what the app shows."""
     out = {
-        "online": None if online is None else (online == "online"),
+        "online": _online_flag(online, state, reported_at, now),
         "valve": None,
         "source": None,
         "remaining_sec": 0,
@@ -373,6 +391,8 @@ def build_status(state, online, reported_at, cfg_ver, now):
         "time_ok": None,
         "daily_left_sec": None,
         "reported_at": None,
+        "relay_ops": None,
+        "reset_reason": None,
     }
     if not state:
         return out
@@ -398,6 +418,8 @@ def build_status(state, online, reported_at, cfg_ver, now):
         time_ok=state.get("timeOk"),
         daily_left_sec=state.get("dailyLeftSec"),
         reported_at=reported_at,
+        relay_ops=state.get("relayOps"),
+        reset_reason=state.get("rst"),
     )
     return out
 
@@ -430,9 +452,10 @@ def sanitize_state(raw):
         "cfgVer": ("num", 0, 2 ** 32),
         "rssi": ("num", -150, 0),
         "uptime": ("num", 0, 2 ** 40),
+        "relayOps": ("num", 0, 2 ** 32),        # times the firmware changed the relay output since boot
         "ts": ("num", 0, 2 ** 40),
         "src": ("txt", 24, None), "last": ("txt", 24, None),
-        "fw": ("txt", 16, None), "ip": ("txt", 45, None),
+        "fw": ("txt", 16, None), "ip": ("txt", 45, None), "rst": ("txt", 24, None),   # rst: why the last restart happened
     }
     for key, (kind, a, b) in specs.items():
         if key not in raw:

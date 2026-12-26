@@ -1,0 +1,15 @@
+# Secrets and personal settings: never commit these (docs/07)
+Firmware/garden_valve/device_config.h
+Firmware/garden_valve/server_key.h
+Firmware/garden_valve/sign_key.h
+*.key
+*.pem
+*.signed
+*.bin
+# Backend runtime data
+*.db
+*.db-wal
+*.db-shm
+backend.env
+*service-account*.json
+__pycache__/

@@ -48,9 +48,14 @@ class _FormDialogState extends State<_FormDialog> {
     super.dispose();
   }
 
+  String? _problem;
+
   void _submit() {
     final values = _c.map((c) => c.text).toList();
-    if (values.any((v) => v.trim().isEmpty)) return;
+    if (values.any((v) => v.trim().isEmpty)) {
+      setState(() => _problem = 'Fill in every field');
+      return;
+    }
     Navigator.of(context).pop(values);
   }
 
@@ -70,12 +75,20 @@ class _FormDialogState extends State<_FormDialog> {
                   obscureText: widget.fields[i].obscure,
                   autofocus: i == 0,
                   autocorrect: false,
+                  onChanged: (_) {
+                    if (_problem != null) setState(() => _problem = null);
+                  },
                   onSubmitted: i == widget.fields.length - 1 ? (_) => _submit() : null,
                   decoration: InputDecoration(
                     labelText: widget.fields[i].label,
                     helperText: widget.fields[i].hint,
                   ),
                 ),
+              ),
+            if (_problem != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(_problem!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
               ),
           ],
         ),

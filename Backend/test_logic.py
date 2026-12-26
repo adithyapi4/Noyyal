@@ -661,6 +661,95 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round18Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    # -- stale "online" ---------------------------------------------------------------------------------
+    def test_a_stale_report_is_offline_even_if_the_broker_still_says_online(self):
+        st = {"valve": "off", "cfgVer": 1}
+        self.assertTrue(logic.build_status(st, "online", 1000.0, 1, 1060.0)["online"])
+        self.assertTrue(logic.build_status(st, "online", 1000.0, 1, 1090.0)["online"])
+        self.assertFalse(logic.build_status(st, "online", 1000.0, 1, 1091.0)["online"])
+        self.assertFalse(logic.build_status(st, "online", 1000.0, 1, 1000.0 + 3 * 86400)["online"])
+
+    def test_a_report_of_unknown_age_is_waiting_not_online(self):
+        st = {"valve": "off", "cfgVer": 1}
+        self.assertIsNone(logic.build_status(st, "online", None, 1, 1000.0)["online"])
+
+    def test_offline_and_nothing_heard_are_unchanged(self):
+        st = {"valve": "off", "cfgVer": 1}
+        self.assertFalse(logic.build_status(st, "offline", 1000.0, 1, 1010.0)["online"])
+        self.assertIsNone(logic.build_status(st, None, 1000.0, 1, 1010.0)["online"])
+        self.assertTrue(logic.build_status(None, "online", None, 1, 1000.0)["online"])    # no report to judge by
+
+    def test_a_dead_controller_cannot_be_started_from_the_app_view(self):
+        # the app enables Start only for online == True
+        st = {"valve": "off", "cfgVer": 1}
+        self.assertIsNot(logic.build_status(st, "online", 1.0, 1, 10 ** 9)["online"], True)
+
+    # -- relay counter and restart reason ----------------------------------------------------------------
+    def test_relay_counter_and_restart_reason_are_kept(self):
+        raw = {"valve": "off", "relayOps": 12, "rst": "restart", "fw": "1.0.31"}
+        clean = logic.sanitize_state(raw)
+        self.assertEqual(clean["relayOps"], 12)
+        self.assertEqual(clean["rst"], "restart")
+        s = logic.build_status(clean, "online", 1000.0, 1, 1010.0)
+        self.assertEqual(s["relay_ops"], 12)
+        self.assertEqual(s["reset_reason"], "restart")
+
+    def test_nonsense_counters_discard_the_report(self):
+        for bad in ({"relayOps": -1}, {"relayOps": "x"}, {"relayOps": 2 ** 40}, {"rst": 5}, {"rst": "x" * 40}):
+            self.assertIsNone(logic.sanitize_state(dict({"valve": "off"}, **bad)), bad)
+
+    def test_old_firmware_without_the_new_fields_still_reports(self):
+        s = logic.build_status(logic.sanitize_state({"valve": "off"}), "online", 1000.0, 1, 1001.0)
+        self.assertIsNone(s["relay_ops"])
+        self.assertIsNone(s["reset_reason"])
+
+    # -- firmware source checks ----------------------------------------------------------------------------
+    def test_personal_settings_live_in_device_config(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        cfg = self._read("..", "Firmware", "garden_valve", "device_config.example.h")
+        self.assertIn('#include "device_config.h"', ino)
+        self.assertIn("#error", ino.split('#include "device_config.h"')[1][:200])
+        for name in ("RELAY_PIN", "RELAY_ON_LEVEL", "RELAY_FLOAT_OFF", "PORTAL_PIN", "USE_SERVER_NTP",
+                     "WIFI_CONNECT_TIMEOUT_SEC", "SETUP_AP_PASSWORD", "CONFIG_CHECKED"):
+            self.assertIn(name, cfg, name)
+            self.assertNotRegex(ino, r"(?m)^(const [a-z0-9_]+\s+|#define )%s\b" % name)   # no second definition
+        self.assertIn("CONFIG_CHECKED == 1", ino)
+        self.assertIn("#define CONFIG_CHECKED 0", cfg)         # the shipped example refuses to compile
+        self.assertIn('const char SETUP_AP_PASSWORD[] = "";', cfg)
+
+    def test_the_gitignore_lists_the_private_files(self):
+        text = self._read("..", ".gitignore")
+        for name in ("device_config.h", "server_key.h", "sign_key.h", "*.key"):
+            self.assertIn(name, text)
+
+    def test_wifi_retry_after_a_soft_restart_cannot_loop(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        wifi = ino.split("void startWifi")[1].split("// Network updates")[0]
+        self.assertIn("REASON_SOFT_RESTART", wifi)
+        self.assertIn("wifiRetryMarkSet()", wifi)
+        # the marker is cleared as soon as it has been seen, and is read back before the reset
+        self.assertLess(wifi.index("if (retried) wifiRetryMark(0);"), wifi.index("ESP.reset();"))
+        self.assertLess(wifi.index("wifiRetryMark(WIFI_RETRY_MARK);"), wifi.index("if (wifiRetryMarkSet()) {"))
+        self.assertEqual(wifi.count("ESP.reset();"), 1)
+        self.assertIn("const uint32_t WIFI_RETRY_BLOCK = 63;", ino)
+
+    def test_the_relay_counter_is_reported(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("relayOps++;", ino)
+        self.assertEqual(ino.count("relayOps++;"), 2)       # off and on
+        self.assertIn('d["relayOps"]', ino)
+        self.assertIn('d["rst"]', ino)
+
+
 class Round17Tests(unittest.TestCase):
     def _read(self, *parts):
         import os
@@ -1023,7 +1112,7 @@ class Round14Tests(unittest.TestCase):
     def test_budget_storage_fits_the_first_64_rtc_words(self):
         src = self._ino()
         self.assertIn("const uint8_t MAX_RUNS = 29;", src)
-        self.assertIn("static_assert(sizeof(RtcBudget) <= 256", src)
+        self.assertIn("static_assert(sizeof(RtcBudget) <= 252", src)      # word 63 holds the Wi-Fi retry marker
         self.assertNotIn("runs[32]", src)
         self.assertNotIn("nRuns == 32", src)
         self.assertIn("0x4E594C33", src)          # layout changed: the old saved copy must not be read

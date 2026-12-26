@@ -247,6 +247,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 502)
         self.assertEqual(calls, ["add", "del"])
 
+    def test_a_stale_online_message_does_not_make_a_dead_controller_look_online(self):
+        import time as _t
+        dev, h = self.make_system()
+        state = {"valve": "off", "cfgVer": 1, "relayOps": 3, "rst": "restart"}
+        appmod.bridge.snapshot.return_value = (state, "online", _t.time() - 20)
+        view = self.c.get("/api/devices", headers=h).json()[0]["status"]
+        self.assertIs(view["online"], True)
+        self.assertEqual(view["relay_ops"], 3)
+        self.assertEqual(view["reset_reason"], "restart")
+        appmod.bridge.snapshot.return_value = (state, "online", _t.time() - 3 * 86400)
+        view = self.c.get("/api/devices", headers=h).json()[0]["status"]
+        self.assertIs(view["online"], False)
+
     def test_changing_the_password_removes_push_tokens(self):
         h, _ = self.auth("alice")
         self.c.post("/api/push-token", headers=h, json={"token": "t" * 30})

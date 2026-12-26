@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.34"
+VERSION = "1.0.35"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -97,7 +97,15 @@ MAX_BODY_BYTES = 32 * 1024              # larger request bodies are refused with
 # An address with this many failed logins inside 24 hours is blocked (an IPv6 address counts as its
 # whole /64). The block lasts GARDEN_IP_BLOCK_HOURS (default 24); 0 = until an admin runs
 # "noyyal-admin unblock".
-IP_FAIL_MAX = int(os.environ.get("GARDEN_IP_FAIL_MAX", "5"))
+def _env_int(name, default, low=1):
+    """A setting from the environment, never below `low` and never a crash at start-up over a typo."""
+    try:
+        return max(low, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
+
+
+IP_FAIL_MAX = _env_int("GARDEN_IP_FAIL_MAX", 5)
 IP_BLOCK_HOURS = float(os.environ.get("GARDEN_IP_BLOCK_HOURS", "24"))
 ip_fails = logic.FailCounter(max_fails=IP_FAIL_MAX, window_sec=24 * 3600)
 BLOCKED_MSG = "Too many failed attempts. This address is blocked."
@@ -783,6 +791,8 @@ class ConfigIn(BaseModel):
     # The configuration version the app was showing when the person pressed Save. If someone else
     # changed the schedules since, the save is refused (409) instead of overwriting their change.
     base_ver: int | None = Field(default=None, ge=0)
+    # Needed only when a limit goes UP (a stolen session must not be able to lift the safety limits).
+    admin_password: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class PushTokenIn(BaseModel):
@@ -791,6 +801,10 @@ class PushTokenIn(BaseModel):
 
 class NotifyIn(BaseModel):
     enabled: bool
+
+
+class AdminConfirmIn(BaseModel):
+    admin_password: str = Field(min_length=1, max_length=256)     # the admin's OWN current password
 
 
 class UserCreateIn(BaseModel):
@@ -899,7 +913,6 @@ def login(body: LoginIn, request: Request):
                 throttle.refund(lock_key)
             raise
     key, valid_name = logic.parse_username(body.username)
-    shown = key if valid_name else "invalid-name"       # what may appear in logs
     if ip is None:
         with _no_address_lock:
             _no_address_total[0] += 1
@@ -920,7 +933,7 @@ def login(body: LoginIn, request: Request):
         # Same work as a real attempt, so a locked name cannot be told apart by speed.
         verify(body.password, logic.DUMMY_HASH)
         flood_failure()
-        log.warning("Login attempt for locked account %r from %s", shown, ip or "unknown address")
+        log.warning("Login attempt for locked name %r from %s", name_for_log(key, valid_name, False), ip or "unknown address")
         ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     begun[0] = True
@@ -950,11 +963,12 @@ def login(body: LoginIn, request: Request):
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
     # Wrong username or password (a made-up name is counted like a real one).
+    shown_in_log = name_for_log(key, valid_name, bool(row))
     throttle.fail(lock_key)
     if name_fails.reserve(key) and name_fails.is_full(key):    # the failure that fills it: say so once
-        audit(shown[:64], "login_name_brake")
+        audit(shown_in_log[:64], "login_name_brake")
     flood_failure()
-    log.warning("Failed login for %r from %s", shown, ip or "unknown address")
+    log.warning("Failed login for %r from %s", shown_in_log, ip or "unknown address")
     if row:
         audit(key[:64], "login_failed", ip=ip)            # a real account: at most a few per address per 15 minutes
     else:
@@ -962,7 +976,7 @@ def login(body: LoginIn, request: Request):
         if suppressed:
             audit("system", "login_failed_suppressed", count=suppressed)
         if allowed:
-            audit(shown[:64], "login_failed", ip=ip)
+            audit(shown_in_log[:64], "login_failed", ip=ip)
     ip_failed(ipk)
     raise HTTPException(401, "Wrong username or password")
 
@@ -1146,8 +1160,9 @@ def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
 
 
 @app.post("/api/devices/{dev_id}/rotate-password")
-def rotate_password(dev_id: str, user=Depends(require_admin)):
+def rotate_password(dev_id: str, body: AdminConfirmIn, request: Request, user=Depends(require_admin)):
     get_device(user, dev_id)
+    confirm_admin(user, body.admin_password, request)
     rate_limit_broker()
     password = logic.new_device_password()
     broker_user("set", dev_id, password)
@@ -1156,8 +1171,9 @@ def rotate_password(dev_id: str, user=Depends(require_admin)):
 
 
 @app.delete("/api/devices/{dev_id}", status_code=204)
-def delete_device(dev_id: str, user=Depends(require_admin)):
+def delete_device(dev_id: str, body: AdminConfirmIn, request: Request, user=Depends(require_admin)):
     row = get_device(user, dev_id)
+    confirm_admin(user, body.admin_password, request)
     rate_limit_broker()
     # 1. If the controller is online: close the valve and wipe its stored schedules.
     bridge.retire_device(row)
@@ -1197,6 +1213,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
             raise HTTPException(409, "Waiting for this system to report. Try again in a few seconds")
         if seen is not True:
             raise HTTPException(409, "This system is offline")
+        _stop_sent.pop(dev_id, None)          # a Start in between: the next Stop is a new one, never "the same Stop"
         duration = body.duration_sec or min(DEFAULT_ON_SEC, row["max_run_sec"])
         if duration > row["max_run_sec"]:
             raise HTTPException(
@@ -1240,7 +1257,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
 
 
 @app.put("/api/devices/{dev_id}/config")
-def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
+def put_config(dev_id: str, body: ConfigIn, request: Request, user=Depends(current_user)):
     rate_limit_user(user)
     get_device(user, dev_id)                        # 404 for unknown or hidden systems
     # Everyone who can see a system may edit its schedules. The safety cap
@@ -1254,6 +1271,14 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
         # Without the version the client read, a stale list would silently replace newer schedules.
         raise HTTPException(428, "Send base_ver (the settings version you read) together with schedules")
     new_name = valid_name(body.name) if body.name is not None else None
+    if body.max_run_sec is not None or body.max_daily_sec is not None:
+        with db.connect() as con:
+            cur = con.execute("SELECT max_run_sec, max_daily_sec FROM devices WHERE id=?", (dev_id,)).fetchone()
+        if cur and ((body.max_run_sec is not None and body.max_run_sec > cur["max_run_sec"])
+                    or (body.max_daily_sec is not None and body.max_daily_sec > cur["max_daily_sec"])):
+            if not body.admin_password:
+                raise HTTPException(403, "Raising a limit needs your own password")
+            confirm_admin(user, body.admin_password, request)
     with db.connect() as con:
         # Read, check and write in ONE transaction: another save cannot slip in between and then be
         # undone (for example an admin's lower maximum water time restored by a schedule edit).
@@ -1369,6 +1394,9 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         row = con.execute("SELECT pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
+    if not row:                                       # deleted between the sign-in check and here
+        ip_failed(ipk)
+        raise HTTPException(401, "Please sign in again")
     if not check_password_counted(body.old_password, row["pw_hash"], ipk, pw_throttle, user["username"]):
         pw_throttle.fail(user["username"])
         audit(user["username"], "password_change_failed", ip=ip)
@@ -1389,6 +1417,17 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
     return tokens
 
 
+def name_for_log(key, valid, known):
+    """What may be written to the logs for a name typed at sign-in. A real account's name is fine. An unknown name
+    can be a password pasted into the wrong box (12+ lowercase letters and digits fit the name pattern), so it
+    is logged only as a short fingerprint: enough to see the same name repeat, useless to read."""
+    if not valid:
+        return "invalid-name"
+    if known:
+        return key
+    return "unknown-" + hashlib.sha256(key.encode()).hexdigest()[:8]
+
+
 def confirm_admin(admin, password: str, request: Request) -> None:
     """The admin proves it is them (their OWN current password), through the same attempt limits as a password
     change. Used for the actions that could turn a stolen 30-minute token into something permanent."""
@@ -1401,6 +1440,9 @@ def confirm_admin(admin, password: str, request: Request) -> None:
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         own = con.execute("SELECT pw_hash FROM users WHERE id=?", (admin["id"],)).fetchone()
+    if not own:
+        ip_failed(ipk)
+        raise HTTPException(401, "Please sign in again")
     if not check_password_counted(password, own["pw_hash"], ipk, pw_throttle, admin["username"]):
         pw_throttle.fail(admin["username"])
         audit(admin["username"], "password_change_failed", ip=ip)

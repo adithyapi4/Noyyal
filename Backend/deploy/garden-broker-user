@@ -22,6 +22,20 @@ id="${2:-}"
 exec 9>/run/garden-broker-user.lock
 flock -w 10 9 || { echo "another change is in progress" >&2; exit 3; }
 
+# A change that does not complete (the helper fails, or the broker will not restart) must leave the password file as it
+# was: otherwise the new login only takes effect at the broker's NEXT restart, and the controller then cannot connect
+# although nobody was ever shown its new password.
+backup=$(mktemp)
+cp -p "$PASSWD_FILE" "$backup"
+completed=0
+undo() {
+  if [ "$completed" != 1 ]; then
+    cp -p "$backup" "$PASSWD_FILE" 2>/dev/null && echo "The change did not complete: the previous password file was restored." >&2
+  fi
+  rm -f "$backup"
+}
+trap undo EXIT
+
 # Set the password without putting it on a command line (ps shows arguments to every local user, and
 # this server also runs FreePBX). "mosquitto_passwd -i" reads it from standard input; older builds do not
 # have that option, and then the old "-b" form is the only way (the password is visible in ps for a few
@@ -73,3 +87,4 @@ esac
 chown mosquitto:mosquitto "$PASSWD_FILE"
 chmod 640 "$PASSWD_FILE"
 systemctl "$how" mosquitto
+completed=1

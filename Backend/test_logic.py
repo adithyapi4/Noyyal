@@ -872,7 +872,7 @@ class Round17Tests(unittest.TestCase):
     def test_every_rejected_part_keeps_the_old_settings_version(self):
         src = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
-        self.assertEqual(fn.count("allValid = false;"), 7)   # max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, a bad interval
+        self.assertEqual(fn.count("allValid = false;"), 8)   # schedules not a list, max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, a bad interval
 
     def test_mosquitto_waits_for_the_network_and_keeps_trying(self):
         text = self._read("deploy", "mosquitto-wait-for-network.conf")
@@ -967,7 +967,7 @@ class Round15Tests(unittest.TestCase):
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
         self.assertIn("if (newVer && allValid) cfg.ver = newVer;", fn)
         self.assertNotIn("if (newVer) cfg.ver = newVer;", fn)
-        self.assertEqual(fn.count("allValid = false;"), 7)     # max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, invalid interval
+        self.assertEqual(fn.count("allValid = false;"), 8)     # schedules not a list, max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, invalid interval
 
     def test_a_stop_has_room_next_to_slow_requests(self):
         import os
@@ -991,7 +991,7 @@ class FlashPermissionMessage(unittest.TestCase):
         import os
         src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage.py")).read()
         self.assertIn("except PermissionError as e:", src)
-        self.assertIn("cp ~/garden_valve.ino.bin.signed /tmp/", src)
+        self.assertIn("cp ~/garden_valve.ino.bin.signed /srv/garden-fw/", src)
 
 
 class FirmwareOtaDesign(unittest.TestCase):
@@ -1312,7 +1312,7 @@ class Round21Tests(unittest.TestCase):
         for model in ("UserCreateIn", "UserDevicesIn"):     # the body must really carry the field the handler reads
             self.assertIn("admin_password: str", src.split("class %s(BaseModel):" % model)[1].split("class ")[0])
         dart = self._read("..", "App", "lib", "api.dart")
-        self.assertEqual(dart.count("'admin_password': adminPassword"), 3)
+        self.assertEqual(dart.count("'admin_password': adminPassword"), 6)
 
     def test_reconnect_republishes_through_the_serialised_path(self):
         src = self._read("app.py")
@@ -1331,6 +1331,70 @@ class Round21Tests(unittest.TestCase):
         self.assertIn("logic.clean_text(state[key])", src)
         self.assertIn("logic.clean_text(current_fw)", src)
         self.assertIn("logic.clean_text(state.get('fw', '?'))", src)
+
+
+class Round22Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_a_start_clears_the_same_stop_record(self):
+        src = self._read("app.py")
+        valve = src.split("def valve(")[1].split("@app.put")[0]
+        on_branch = valve.split('if body.action == "on":')[1].split("else:")[0]
+        self.assertIn("_stop_sent.pop(dev_id, None)", on_branch)
+
+    def test_unknown_names_are_logged_as_a_fingerprint(self):
+        import re
+        src = self._read("app.py")
+        self.assertNotIn(", shown, ip", src)
+        self.assertNotIn("audit(shown[", src)
+        self.assertIn("def name_for_log(", src)
+        self.assertIn("shown_in_log", src)
+
+    def test_the_broker_helper_restores_the_file_when_it_does_not_complete(self):
+        text = self._read("deploy", "garden-broker-user")
+        self.assertIn("trap undo EXIT", text)
+        self.assertLess(text.index("trap undo EXIT"), text.index("case \"$action\" in"))
+        self.assertTrue(text.rstrip().endswith('systemctl "$how" mosquitto\ncompleted=1'))
+
+    def test_dangerous_admin_actions_are_confirmed_in_the_code_and_the_app(self):
+        src = self._read("app.py")
+        rot = src.split("def rotate_password(")[1].split("@app.delete")[0]
+        self.assertIn("confirm_admin(user, body.admin_password, request)", rot)
+        dele = src.split("def delete_device(")[1].split("@app.post")[0]
+        self.assertLess(dele.index("confirm_admin("), dele.index("bridge.retire_device"))
+        cfg = src.split("def put_config(")[1].split("# ----")[0]
+        self.assertIn("body.max_run_sec > cur[\"max_run_sec\"]", cfg)
+        self.assertIn("body.max_daily_sec > cur[\"max_daily_sec\"]", cfg)
+        dart = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("rotateDevicePassword(String id, String adminPassword)", dart)
+        self.assertIn("deleteDevice(String id, String adminPassword)", dart)
+        self.assertIn("if (adminPassword != null) 'admin_password'", dart)
+        scr = self._read("..", "App", "lib", "device_screen.dart")
+        self.assertIn("final raising = (runChanged && newMaxRun > _d.config.maxRunSec)", scr)
+
+    def test_the_backend_may_only_touch_garden_topics(self):
+        acl = self._read("deploy", "mosquitto-acl-backend")
+        self.assertIn("topic readwrite garden/#", acl)
+        self.assertNotIn("readwrite #", acl)
+
+    def test_small_backend_fixes(self):
+        src = self._read("app.py")
+        self.assertIn("def _env_int(", src)
+        self.assertIn('IP_FAIL_MAX = _env_int("GARDEN_IP_FAIL_MAX", 5)', src)
+        self.assertIn("Please sign in again", src.split("def change_my_password(")[1].split("@app")[0])
+
+    def test_firmware_connection_attempts_wait_for_a_closing_valve(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("bool closingSoon = valveOn && (remainingSec() < 8 || budgetLeftSec() < 8);", ino)
+        self.assertIn("if (!closingSoon) mqttConnect();", ino)
+        self.assertIn('schedules is not a list, ignored', ino)
+        self.assertEqual(ino.count("allValid = false;"), 8)
 
 
 class Round12Tests(unittest.TestCase):

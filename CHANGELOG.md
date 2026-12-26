@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.35
+**Firmware, backend and app** (from the review of 1.0.34).
+* **A Stop is never answered with an old Stop.** Stop, then Start, then Stop within a second used to return the first Stop's id without publishing the second. A Start now clears the "same Stop" record.
+* **Typed passwords no longer reach the logs.** A password pasted into the username box fits the name pattern, and was written to the journal and to Admin > Activity as an unknown name. Unknown names are now logged only as `unknown-<8 hex>` (the same name gives the same fingerprint). Real account names still show.
+* **Controller password rotation cannot fail half-way.** `garden-broker-user` restores the previous password file when the broker will not restart (or the helper fails), instead of leaving a new password that only takes effect at the broker's next restart.
+* **Admin password for the dangerous actions.** Deleting a system, rotating a controller password and RAISING max water time per run or per day now need the admin's own password (same checks and attempt limits as a password reset). Lowering a limit, or saving the same one, never asks. The app prompts. An old app cannot do these until rebuilt.
+* Backend: `GARDEN_IP_FAIL_MAX` below 1 or not a number no longer crashes at start; a user deleted mid-request gets 401, not 500; the backend's broker permission is `garden/#`, not `#` (copy `deploy/mosquitto-acl-backend` to `/etc/mosquitto/acl-backend` and restart the broker).
+* **Firmware:** a connection attempt to an unreachable broker (several seconds) is not started while the valve is within 8 seconds of closing, so the close is never held up by it. A config whose `schedules` is not a list is no longer "applied".
+* `App/check_android.py` (Python, works on Windows) checks that `allowBackup` and `usesCleartextTraffic` are on the `<application>` tag, the two permissions are real `<uses-permission>` lines, the notification icon file exists, `minSdk` is 23 or higher (a `flutter.minSdkVersion` value gives a warning) and `pubspec.lock` is there, ignoring commented-out text. Docs: firmware files go through `/srv/garden-fw` (group `garden`, not world-writable) instead of `/tmp`; the hash lock is no longer optional-sounding.
+* Looked at and left alone: the applying of a partly valid config piece by piece (only the backend publishes configs, and it checks every field first), the shared-address sign-in brake (documented trade-off), the FCM token takeover and the vague app network messages.
+
 ## 1.0.34
 **Firmware, backend and app** (from the review of 1.0.33).
 * **Firmware: back-to-back schedules.** A schedule that came due while the previous run was still open (the first one ending in the same second) was dropped with "valve already open" and never retried. It now waits up to 10 seconds for the valve to close and then starts, through the normal daily and per-run limits. Until a controller is flashed, leave a one-minute gap between back-to-back schedules.

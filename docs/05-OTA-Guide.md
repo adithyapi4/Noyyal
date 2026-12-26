@@ -77,7 +77,8 @@ In the same folder as `espota.py` there is `signing.py`; you need that one on yo
    (On Windows use `python` instead of `python3` if that is the command that works.) The new file is a little bigger than the `.bin`: it has the signature appended.
 6. Copy the **signed** file to the server: `scp garden_valve.ino.bin.signed you@server:~/`
    (`noyyal-admin` runs as the `garden` user. If it says it cannot read the file, because your home folder is private, copy the file
-   to `/tmp` and use that path instead, then delete it.)
+   to `/srv/garden-fw` and use that path instead, then delete it. Make that folder once: `sudo install -d -o youruser -g garden -m 750 /srv/garden-fw`.
+   Unlike `/tmp` it is not writable by other accounts on the server.)
 
 ## C. Flash (on the server)
 

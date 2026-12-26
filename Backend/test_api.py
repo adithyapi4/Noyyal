@@ -546,9 +546,51 @@ class ApiTests(unittest.TestCase):
         dev, ha = self.make_system()
         versions = []
         for secs in (300, 400, 500):
-            r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": secs})
+            r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": secs, "admin_password": PW})
             versions.append(r.json()["config"]["version"])
         self.assertEqual(versions, sorted(set(versions)))
+
+    def test_dangerous_admin_actions_need_the_admins_own_password(self):
+        dev, ha = self.make_system()
+        url = f"/api/devices/{dev}/config"
+        # raising a limit: refused without the password, refused with a wrong one, fine with the right one
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_run_sec": 3000}).status_code, 403)
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_run_sec": 3000, "admin_password": "wrong wrong wrong"}).status_code, 403)
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_run_sec": 3000, "admin_password": PW}).status_code, 200)
+        # lowering (or saving the same value) never asks
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_run_sec": 600}).status_code, 200)
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_run_sec": 600}).status_code, 200)
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_daily_sec": 20000}).status_code, 403)
+        self.assertEqual(self.c.put(url, headers=ha, json={"max_daily_sec": 20000, "admin_password": PW}).status_code, 200)
+        # rotating a controller password and deleting a system
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/rotate-password", headers=ha).status_code, 422)
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/rotate-password", headers=ha,
+                                     json={"admin_password": "wrong wrong wrong"}).status_code, 403)
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/rotate-password", headers=ha,
+                                     json={"admin_password": PW}).status_code, 200)
+        self.assertEqual(self.c.request("DELETE", f"/api/devices/{dev}", headers=ha).status_code, 422)
+        with db.connect() as con:
+            self.assertIsNotNone(con.execute("SELECT 1 FROM devices WHERE id=?", (dev,)).fetchone())
+        self.assertEqual(self.c.request("DELETE", f"/api/devices/{dev}", headers=ha,
+                                        json={"admin_password": PW}).status_code, 204)
+
+    def test_a_start_between_two_stops_makes_the_second_stop_a_new_one(self):
+        dev, ha = self.make_system()
+        appmod.bridge.snapshot.return_value = ({"valve": "off", "cfgVer": 1}, "online", time.time() - 5)
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=ha, json={"action": "off"}).status_code, 200)
+        self.assertIn(dev, appmod._stop_sent)
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=ha, json={"action": "on", "duration_sec": 60}).status_code, 200)
+        self.assertNotIn(dev, appmod._stop_sent)
+        appmod.bridge.send_command.reset_mock()
+        self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=ha, json={"action": "off"}).status_code, 200)
+        appmod.bridge.send_command.assert_called_once()          # really published, not answered with the old id
+
+    def test_an_unknown_name_is_never_written_to_the_logs(self):
+        secret = "mypasswordtyped1234"
+        with self.assertLogs(level="WARNING") as cm:
+            self.assertEqual(self.c.post("/api/login", json={"username": secret, "password": "x" * 14}).status_code, 401)
+        self.assertNotIn(secret, "\n".join(cm.output))
+        self.assertTrue(all(secret not in t for t in self.audit_texts()))
 
     def test_broker_actions_are_limited_per_hour(self):
         h, _ = self.auth("admin")
@@ -559,7 +601,7 @@ class ApiTests(unittest.TestCase):
     def test_delete_says_so_when_the_broker_login_stays(self):
         dev, h = self.make_system()
         appmod.broker_user.side_effect = appmod.HTTPException(502, "Could not update broker credentials")
-        r = self.c.delete(f"/api/devices/{dev}", headers=h)
+        r = self.c.request("DELETE", f"/api/devices/{dev}", headers=h, json={"admin_password": PW})
         self.assertEqual(r.status_code, 502)
         self.assertIn(f"garden-broker-user del {dev}", r.json()["detail"])
         self.assertTrue(any("could not be removed" in t for t in self.audit_texts()))

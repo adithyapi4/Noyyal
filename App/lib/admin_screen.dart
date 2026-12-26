@@ -84,6 +84,12 @@ class _SystemsTabState extends State<_SystemsTab> {
     }
   }
 
+  /// The admin's own password, for the actions a stolen session must not be able to do alone.
+  Future<String?> _askOwnPassword(String ok) async {
+    final v = await askForm(context, 'Your own password', [const FieldSpec('Your own password', obscure: true)], ok: ok);
+    return v == null ? null : v[0];
+  }
+
   Future<void> _rotate(Device d) async {
     final ok = await confirmDialog(
       context,
@@ -93,9 +99,11 @@ class _SystemsTabState extends State<_SystemsTab> {
       ok: 'Generate',
     );
     if (!ok || !mounted) return;
+    final pw = await _askOwnPassword('Confirm');
+    if (pw == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      final c = await Api.instance.rotateDevicePassword(d.id);
+      final c = await Api.instance.rotateDevicePassword(d.id, pw);
       if (!mounted) return;
       await showCredentialsDialog(context, c, d.name);
     } on ApiException catch (e) {
@@ -117,9 +125,11 @@ class _SystemsTabState extends State<_SystemsTab> {
           'again over USB.',
     );
     if (!ok || !mounted) return;
+    final pw = await _askOwnPassword('Delete');
+    if (pw == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      await Api.instance.deleteDevice(d.id);
+      await Api.instance.deleteDevice(d.id, pw);
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
     } catch (_) {

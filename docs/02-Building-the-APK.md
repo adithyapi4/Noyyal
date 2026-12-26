@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.34+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.35+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -62,6 +62,7 @@ minSdk = 23
    <uses-permission android:name="android.permission.INTERNET"/>
    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
    ```
+0. After any rebuild on a new machine, and before every release build, run `python App\check_android.py C:\path\to\your\project` (Windows; `python3 App/check_android.py /path/to/project` elsewhere): it lists any of the settings below that are missing (`allowBackup`, `usesCleartextTraffic`, the permissions, `minSdk`, `pubspec.lock`). Keep your generated `android/` folder and `pubspec.yaml`/`pubspec.lock` in your own backup: this zip only carries `lib/` and the resources.
 2. In the `<application` tag set these attributes (add the ones that are missing, change the existing label):
    ```xml
    android:label="Noyyal"
@@ -195,7 +196,7 @@ cannot be installed over the old app.
    Leave alone: the whole `android\` folder (signing setup, `key.properties`, `google-services.json`), the keystore file, and `pubspec.yaml`
    except for step 3. The package's `App\android-res` folder only matters for a brand new project (section 3); an existing project
    already has those files.
-3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.34+5`. The number after `+`
+3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.35+5`. The number after `+`
    must be higher than the one you built last time (the part before it is just the name shown in the app).
 4. Build:
    ```powershell

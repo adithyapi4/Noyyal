@@ -238,14 +238,16 @@ class Api {
     );
   }
 
-  Future<Credentials> rotateDevicePassword(String id) async {
+  /// [adminPassword] is the signed-in admin's OWN password (a stolen session alone must not cut a controller off).
+  Future<Credentials> rotateDevicePassword(String id, String adminPassword) async {
     final data = await _send('POST', '/api/devices/$id/rotate-password',
-        timeout: const Duration(seconds: 90));
+        body: {'admin_password': adminPassword}, timeout: const Duration(seconds: 90));
     return Credentials.fromJson(data as Map<String, dynamic>);
   }
 
-  Future<void> deleteDevice(String id) async {
-    await _send('DELETE', '/api/devices/$id', timeout: const Duration(seconds: 90));
+  Future<void> deleteDevice(String id, String adminPassword) async {
+    await _send('DELETE', '/api/devices/$id',
+        body: {'admin_password': adminPassword}, timeout: const Duration(seconds: 90));
   }
 
   /// Newest first. Pass the id of the last item you have to get the next, older page.
@@ -296,8 +298,11 @@ class Api {
       int? maxDailySec,
       bool? catchUp,
       List<Schedule>? schedules,
-      int? baseVer}) async {
+      int? baseVer,
+      String? adminPassword}) async {
     final body = <String, dynamic>{
+      // Only sent when a limit goes UP: the server then wants the admin's own password.
+      if (adminPassword != null) 'admin_password': adminPassword,
       // The settings version the screen was showing: the server refuses the save (409) if someone
       // else changed the schedules since, instead of overwriting their change.
       if (schedules != null && baseVer != null) 'base_ver': baseVer,

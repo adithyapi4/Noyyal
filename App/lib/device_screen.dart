@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'dialogs.dart';
 import 'format.dart';
 import 'models.dart';
 import 'poller.dart';
@@ -108,7 +109,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
       int? maxDailySec,
       bool? catchUp,
       List<Schedule>? schedules,
-      int? baseVer}) async {
+      int? baseVer,
+      String? adminPassword}) async {
     setState(() => _busy = true);
     try {
       final d = await Api.instance
@@ -118,7 +120,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
               maxDailySec: maxDailySec,
               catchUp: catchUp,
               schedules: schedules,
-              baseVer: baseVer ?? _d.config.version);
+              baseVer: baseVer ?? _d.config.version,
+              adminPassword: adminPassword);
       if (mounted) {
         setState(() {
           _d = d;
@@ -268,12 +271,23 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final nameChanged = newName.isNotEmpty && newName != _d.name;
     final catchChanged = catchUp != _d.config.catchUp;
     if (!runChanged && !dailyChanged && !nameChanged && !catchChanged) return;
+    // Raising a limit needs the admin's own password (lowering never does).
+    String? adminPw;
+    final raising = (runChanged && newMaxRun > _d.config.maxRunSec) ||
+        (dailyChanged && newMaxDaily > _d.config.maxDailySec);
+    if (raising) {
+      final v = await askForm(context, 'Raising a limit',
+          [const FieldSpec('Your own password', obscure: true)], ok: 'Save');
+      if (v == null || !mounted) return;
+      adminPw = v[0];
+    }
     await _saveConfig(
       name: nameChanged ? newName : null,
       maxRunSec: runChanged ? newMaxRun : null,
       maxDailySec: dailyChanged ? newMaxDaily : null,
       catchUp: catchChanged ? catchUp : null,
       baseVer: baseVer,
+      adminPassword: adminPw,
     );
   }
 

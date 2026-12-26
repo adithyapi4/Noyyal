@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.34"
+#define FW_VERSION "1.0.35"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -447,6 +447,10 @@ void applyConfigJson(JsonVariantConst d) {
   }
 
   JsonArrayConst arr = d["schedules"];
+  if (!d["schedules"].isNull() && arr.isNull()) {     // present but not a list: nothing is changed, and it is not "applied"
+    allValid = false;
+    Serial.println("schedules is not a list, ignored");
+  }
   if (!arr.isNull()) {
     for (int i = 0; i < 3; i++) cfg.s[i] = Schedule();
     int i = 0;
@@ -1038,8 +1042,12 @@ void loop() {
 
   // 2. Network
   if (WiFi.status() == WL_CONNECTED) {
-    if (!mqtt.connected()) mqttConnect();
-    else mqtt.loop();
+    if (!mqtt.connected()) {
+      // A connection attempt blocks for several seconds when the broker is unreachable. Not while the valve is about
+      // to close: it closes on time first (step 1 of the next pass), and the attempt follows afterwards.
+      bool closingSoon = valveOn && (remainingSec() < 8 || budgetLeftSec() < 8);
+      if (!closingSoon) mqttConnect();
+    } else mqtt.loop();
   }
 
   // 3. Schedules (twice a second is plenty)

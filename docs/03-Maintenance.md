@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.34","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.35","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -185,6 +185,29 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.34 to 1.0.35:** **backend, broker permission, app and firmware.** Do the backend and the app together (the old app cannot delete a system, rotate a password or raise a limit against the new backend).
+1. Backend and helpers (on the server):
+   ```bash
+   scp Backend/app.py Backend/manage.py Backend/test_*.py Backend/deploy/garden-broker-user Backend/deploy/mosquitto-acl-backend youruser@192.168.1.10:/tmp/
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp /tmp/garden-broker-user /opt/garden-backend/deploy/ && sudo cp /tmp/mosquitto-acl-backend /opt/garden-backend/deploy/
+   sudo chown root:root /opt/garden-backend/*.py
+   sudo install -m 755 /tmp/garden-broker-user /usr/local/sbin/garden-broker-user     # the copy the backend actually runs (docs/01)
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   ```
+   Then the broker permission, which needs a broker restart (controllers reconnect by themselves):
+   ```bash
+   sudo cp /opt/garden-backend/deploy/mosquitto-acl-backend /etc/mosquitto/acl-backend
+   sudo systemctl restart mosquitto && sleep 5 && sudo systemctl start garden-backend
+   curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.35", "mqtt":true
+   ```
+   The tests should end in `OK`. If one fails, send me the traceback and leave the service stopped. If the app says "Waiting for the system" after this, `sudo cp` the OLD `acl-backend` back (`#`) and restart Mosquitto, and tell me.
+2. App: copy `App/lib` over yours, rebuild (docs/02 step 8a), and run `python App\check_android.py <your project>` once (docs/02 step 0). Deleting a system, rotating a password and raising a maximum water time now ask for your own password.
+3. Firmware (optional): build next to YOUR `device_config.h`, `server_key.h` and `sign_key.h` and flash as usual. It only changes how the controller behaves while the broker is unreachable and when a config is malformed.
+4. Folder for firmware files (once): `sudo install -d -o youruser -g garden -m 750 /srv/garden-fw`, then use it instead of `/tmp`.
+5. Check: raise a maximum water time in the app: it asks for your password; lowering it does not.
+
 **Updating from 1.0.33 to 1.0.34:** **backend, app and firmware.** Do the backend and the app together (the old app cannot create users or choose their systems against the new backend).
 1. Backend (on the server):
    ```bash

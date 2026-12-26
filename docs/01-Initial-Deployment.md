@@ -36,7 +36,7 @@ sudo chown -R root:root /opt/garden-backend
 
 The `chown` line stops the service from being able to change its own code.
 
-Then pin every dependency by hash, so a tampered or substituted package is refused (hashes depend on your Python and platform, so they cannot ship with the zip):
+**Do not skip this step.** Pin every dependency by hash, so a tampered or substituted package is refused (hashes depend on your Python and platform, so they cannot ship with the zip):
 
 ```bash
 sudo /opt/garden-backend/deploy/garden-make-lock          # writes /opt/garden-backend/requirements.lock
@@ -166,7 +166,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.34","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.35","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

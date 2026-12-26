@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -44,6 +44,10 @@ DEFAULT_ON_SEC = 600              # used when the app does not say how long to w
 
 throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
 event_limiter = logic.RateLimiter(max_events=30, window_sec=3600)   # watering events per system per hour
+name_fails = logic.FailCounter(max_fails=50, window_sec=900, max_keys=5000)   # failures per name, any address
+_no_address_total = [0]
+no_address_log = logic.SampledLog(1, 3600)      # sign-ins that arrived with no client address
+dropped_events = {}                             # system id -> watering events not announced this hour
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
 # A signed-in user may send at most this many Start/Stop/settings requests per minute.
 user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
@@ -120,6 +124,11 @@ def client_ip(request: Request):
     except (ValueError, TypeError):
         return None
     return None if addr.is_loopback else str(addr)
+
+
+def no_address_count():
+    """Sign-ins since start that had no client address (0 is what you want to see)."""
+    return _no_address_total[0]
 
 
 def refuse_if_blocked(ip):
@@ -441,9 +450,16 @@ def _audit_ack(dev, entry):
         log.exception("Could not record a controller acknowledgement")
 
 
+def _allow_event(dev_id):
+    if event_limiter.allow(dev_id):
+        return True
+    dropped_events[dev_id] = dropped_events.get(dev_id, 0) + 1
+    return False
+
+
 notifier = push.Notifier(push.FcmSender(FCM_CREDENTIALS), _recipients, _drop_dead_token,
                          actor_of=bridge.actor_of, on_event=_audit_watering,
-                         allow_event=event_limiter.allow)
+                         allow_event=_allow_event)
 bridge.on_report = notifier.feed
 bridge.on_forget = notifier.forget
 bridge.on_ack = _audit_ack
@@ -470,6 +486,16 @@ def broker_user(action, dev_id, password=None):
 _stop_purge = threading.Event()
 
 
+def _report_dropped_events():
+    """Write one line per system whose watering events were held back by the hourly limit."""
+    counts = dict(dropped_events)
+    dropped_events.clear()
+    for dev_id, n in counts.items():
+        with db.connect() as con:
+            row = con.execute("SELECT name FROM devices WHERE id=?", (dev_id,)).fetchone()
+        audit("system", "events_dropped", dev_id, row["name"] if row else None, count=n)
+
+
 def _purge_audit():
     try:
         with db.connect() as con:
@@ -486,6 +512,7 @@ def _purge_audit():
 def _purge_loop():
     while not _stop_purge.wait(3600):           # every hour, so a long-running service stays tidy
         _purge_audit()
+        _report_dropped_events()
 
 
 @asynccontextmanager
@@ -629,19 +656,37 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(429, f"Sign-in is limited for a few minutes. Try again in {max(1, busy // 60)} minute(s)")
     ipk = reserve_ip(ip)
     key = body.username.strip().lower()
-    wait = throttle.begin(key)
+    valid_name = bool(logic.USERNAME_RE.match(key))
+    shown = key if valid_name else "invalid-name"       # what may appear in logs
+    if ip is None:
+        _no_address_total[0] += 1
+        allowed, count = no_address_log.take()
+        if allowed:
+            audit("system", "login_no_address", count=1 + (count or 0))
+    # The lock is per (name, address): a stranger can lock only their own address out of a name,
+    # never the owner's. Without an address the name alone is used.
+    lock_key = f"{key}|{logic.ip_key(ip)}" if ip else key
+    if name_fails.is_full(key) and not is_known_address(ip):
+        # Many failures for this name from all over: only addresses that signed in before may try.
+        check_password(body.password, logic.DUMMY_HASH)
+        flood_failure()
+        ip_failed(ipk)
+        raise HTTPException(429, "Too many attempts. Try again later")
+    wait = throttle.begin(lock_key)
     if wait:
         # Same work as a real attempt, so a locked name cannot be told apart by speed.
         check_password(body.password, logic.DUMMY_HASH)
         flood_failure()
-        log.warning("Login attempt for locked account %r from %s", key, ip or "unknown address")
+        log.warning("Login attempt for locked account %r from %s", shown, ip or "unknown address")
         ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
-    with db.connect() as con:
-        row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
+    row = None
+    if valid_name:
+        with db.connect() as con:
+            row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
     ok = check_password(body.password, row["pw_hash"] if row else logic.DUMMY_HASH)
     if row and ok:
-        throttle.success(key)
+        throttle.success(lock_key)
         ip_ok(ipk)
         note_known_address(ip)
         audit(key, "login", ip=ip)
@@ -656,17 +701,19 @@ def login(body: LoginIn, request: Request):
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
     # Wrong username or password (a made-up name is counted like a real one).
-    throttle.fail(key)
+    throttle.fail(lock_key)
+    if name_fails.reserve(key) and name_fails.is_full(key):    # the failure that fills it: say so once
+        audit(shown[:64], "login_name_brake")
     flood_failure()
-    log.warning("Failed login for %r from %s", key, ip or "unknown address")
+    log.warning("Failed login for %r from %s", shown, ip or "unknown address")
     if row:
-        audit(key[:64], "login_failed", ip=ip)            # a real account: at most a few per 15 minutes
+        audit(key[:64], "login_failed", ip=ip)            # a real account: at most a few per address per 15 minutes
     else:
         allowed, suppressed = unknown_name_log.take()     # made-up names: sampled, so a flood cannot fill the log
         if suppressed:
             audit("system", "login_failed_suppressed", count=suppressed)
         if allowed:
-            audit(key[:64], "login_failed", ip=ip)
+            audit(shown[:64], "login_failed", ip=ip)
     ip_failed(ipk)
     raise HTTPException(401, "Wrong username or password")
 
@@ -739,9 +786,12 @@ def my_address(request: Request, user=Depends(current_user)):
 
 @app.get("/api/health")
 def health(request: Request):
-    """Public: only "ok". Asked from this machine itself (no forwarded address), the details too."""
-    if client_ip(request) is None:
-        return {"ok": True, "mqtt": bridge.connected(), "version": VERSION}
+    """Public: only "ok". Asked from this machine itself (no address and no forwarding header at
+    all), the details too."""
+    forwarded = any(h in request.headers for h in ("x-forwarded-for", "forwarded", "x-real-ip"))
+    if client_ip(request) is None and not forwarded:
+        return {"ok": True, "mqtt": bridge.connected(), "version": VERSION,
+                "logins_without_address": no_address_count()}
     return {"ok": True}
 
 

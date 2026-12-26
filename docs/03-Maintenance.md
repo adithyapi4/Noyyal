@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.4"}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.5","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -54,11 +54,15 @@ If it shows `"ip":null`, the Funnel proxy is not passing the caller's address; b
 ## Account lockout
 
 Attempts are counted **before** the password is checked, so many requests sent at the same moment cannot win extra tries, and only 4 password checks run at a time.
-After 5 wrong passwords for one user name the account is locked for 15 minutes ("Too many attempts"). It behaves the same
-for names that do not exist, so the message cannot be used to find out who has an account. Someone who knows your user
-name can therefore keep your account locked, 15 minutes at a time, from addresses that are not yet blocked; the address
-block above ends that quickly, and `noyyal-admin set-password` is not affected. This is a deliberate trade-off for a home
-system (locking per address instead would let an attacker with many addresses guess freely).
+After 5 wrong passwords for one user name **from one address** that name is locked for that address for 15 minutes ("Too many attempts").
+A stranger can therefore lock only their own address out of your name, never you. It behaves the same for names that do not exist,
+so the message cannot be used to find out who has an account.
+
+Because the lock is per address, an attacker with many addresses could guess one name more freely, so there is a second brake per name:
+after 50 wrong passwords for the same name within 15 minutes, from anywhere, only addresses that signed in during the last 30 days may try
+that name until the failures age out (the activity log gets one "Many failed sign-ins for the name ..." line). While that is on, a real user on a brand-new
+address has to wait; your usual phone and networks keep working. `noyyal-admin set-password` is never affected.
+A sign-in with a name that is not a valid user name format is logged as `invalid-name`.
 
 ## Sign-in flood brake
 
@@ -167,6 +171,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.4 to 1.0.5:** only the backend changes (copy the files, restart, as above). The firmware (still 1.0.4) and the app need no update; the Android manifest gains one explicit line (docs/02), only needed when you next rebuild the app. After the restart check that `/api/health` on the server shows `"logins_without_address":0`.
 **Updating from 1.0.3 to 1.0.4:** the backend (new service file, stronger password hashes, request limits) and the **controller firmware** change. The firmware fix matters:
 until a controller runs 1.0.4, anyone who has joined its setup Wi-Fi (behind your `SETUP_AP_PASSWORD`) could upload unsigned firmware through the setup page.
 Controllers running 1.0.2 or 1.0.3 can be updated over the network with a signed 1.0.4 build (docs/05); the app needs no update.

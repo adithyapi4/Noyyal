@@ -34,6 +34,13 @@ sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirement
 sudo chown -R root:root /opt/garden-backend
 ```
 
+Then pin every dependency by hash, so a tampered or substituted package is refused (hashes depend on your Python and platform, so they cannot ship with the zip):
+
+```bash
+sudo /opt/garden-backend/deploy/garden-make-lock          # writes /opt/garden-backend/requirements.lock
+sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock
+```
+
 Once everything works, pin the library versions (docs/03, "Server hardening", item 3): `sudo /opt/garden-backend/deploy/garden-make-lock`.
 
 The last line stops the service from being able to change its own code.
@@ -132,7 +139,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.4"}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.5","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
 ```
@@ -164,7 +171,10 @@ Test **from a phone on mobile data** (Wi-Fi off):
   ```
   If it shows `"ip":null`, blocking by address cannot work (the per-account lockout still does). See docs/03, "IP blocking".
 * A forged forwarding header must not hide you: the same call with `-H 'X-Forwarded-For: 1.2.3.4'` must still show your real
-  address, not `1.2.3.4`. (If it shows the forged one, someone could dodge blocks and get your own address blocked: tell me.)
+  address, not `1.2.3.4`. **This is a pass/fail step: do it right after the first deployment.** If it shows the forged address, someone could
+  dodge blocks or get your own address blocked: stop and tell me. Afterwards run `curl -s http://127.0.0.1:8765/api/health` on the server:
+  `logins_without_address` must stay `0` (anything else means sign-ins reach the backend without a client address, so per-address limits are not
+  applying; the activity log also gets a "sign-in(s) arrived without a client address" line).
 
 To stop publishing: `sudo tailscale funnel --https=8443 off`.
 

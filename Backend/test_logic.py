@@ -446,6 +446,48 @@ class SampledLogTests(unittest.TestCase):
         self.assertEqual(line["kind"], "security")
         self.assertIn("10 minutes", line["text"])
 
+class Round5Tests(unittest.TestCase):
+    def test_clean_text_removes_controls(self):
+        self.assertEqual(logic.clean_text("a\x1b[31mb\nc\u2028d\x7f"), "a?[31mb?c?d?")
+        self.assertEqual(logic.clean_text("plain text 1"), "plain text 1")
+
+    def test_audit_line_is_clean(self):
+        row = {"id": 1, "ts": 1000, "actor": "x\x1b[2Jy\nfake line", "action": "login_failed",
+               "detail": {"ip": "1.2.3.4"}}
+        line = logic.audit_line(row, 1001)
+        for v in (line["text"], line["actor"]):
+            self.assertNotIn("\x1b", v)
+            self.assertNotIn("\n", v)
+
+    def test_new_security_lines(self):
+        for action, det in (("login_no_address", {"count": 3}), ("login_name_brake", {}),
+                            ("events_dropped", {"count": 7})):
+            row = {"id": 1, "ts": 1000, "actor": "system", "action": action, "detail": det,
+                   "device_name": "Front lawn"}
+            line = logic.audit_line(row, 1001)
+            self.assertEqual(line["kind"], "security")
+        self.assertIn("7", logic.audit_line({"id": 1, "ts": 1, "actor": "system", "action": "events_dropped",
+                                             "detail": {"count": 7}, "device_name": "Front lawn"}, 2)["text"])
+
+    def test_lock_is_per_address(self):
+        t = logic.LoginThrottle()
+        for _ in range(5):
+            self.assertEqual(t.begin("admin|9.9.9.9", now=100), 0)
+            t.fail("admin|9.9.9.9", now=100)
+        self.assertGreater(t.begin("admin|9.9.9.9", now=101), 0)       # attacker locked
+        self.assertEqual(t.begin("admin|1.2.3.4", now=101), 0)         # the owner is not
+
+    def test_name_brake_fills_once(self):
+        f = logic.FailCounter(max_fails=50, window_sec=900)
+        fills = 0
+        for i in range(80):
+            if f.reserve("admin", now=100 + i) and f.is_full("admin", now=100 + i):
+                fills += 1
+        self.assertEqual(fills, 1)
+        self.assertTrue(f.is_full("admin", now=200))
+        self.assertFalse(f.is_full("admin", now=100 + 2000))           # ages out
+
+
 class PasswordHashUpgradeTests(unittest.TestCase):
     def test_new_hash_uses_current_parameters(self):
         h = logic.hash_password("correct horse battery")

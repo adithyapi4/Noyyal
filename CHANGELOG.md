@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.5
+Fifth round of review fixes. **Only the backend changes** (firmware stays 1.0.4; the app is unchanged). Upgrade steps: docs/03 ("Updating from 1.0.4 to 1.0.5").
+* **Account lockout no longer works against you:** the 5-wrong-passwords lock is now per (user name, address), so a stranger can lock only their own address out of your name. A second brake per name (50 failures in 15 minutes from anywhere) lets only addresses that signed in during the last 30 days try that name.
+* **Log forging / terminal escapes:** user names that are not a valid name format are logged as `invalid-name`, and control characters are stripped from every activity-log line (backend and `noyyal-admin audit`).
+* **Fail-open made visible:** sign-ins that arrive with no client address are counted (`logins_without_address` in the local `/api/health`) and audited (one line per hour); `/api/health` details are shown only when there is no address **and** no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header. The forged-header test in docs/01 is now a pass/fail step after the first deployment.
+* **Dropped watering events are audited:** when the 30-per-hour notification limit holds events back, one line per system and hour says how many.
+* **Dependencies:** docs/01 install now includes `garden-make-lock` and `pip install --require-hashes`.
+* **Android:** `android:usesCleartextTraffic="false"` added explicitly (docs/02). No certificate pinning (Funnel certificates renew about every 60 days).
+* Not changed (by choice): rewriting broker passwords without `mosquitto_passwd -b` (the hash format cannot be tested here), `hidepid=2` (stays an optional hardening step), exposing the API only over Tailscale (the app must work over the plain internet).
+
 ## 1.0.4
 Fourth round of review fixes. **The firmware changes: update your controllers** (a signed network update works from 1.0.2 on, docs/05). Backend upgrade steps: docs/03, "Updating the backend" ("Updating from 1.0.3 to 1.0.4"). The app is unchanged.
 * **Firmware, important:** the setup Wi-Fi page could accept an **unsigned** firmware upload, because WiFiManager always registers its `/update` page (the menu only hides the link) and the signature check was installed only after the page was started. The check is now installed first thing after power-on, and the upload, erase, info and restart pages of the setup portal answer 404 (they are registered first, with an empty upload handler so the library's own cannot receive a file).

@@ -178,7 +178,7 @@ def cmd_audit(a):
     for r in rows:
         line = logic.audit_line(r, now)
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"]))
-        print(f"{when}  {line['text']}")
+        print(f"{when}  {logic.clean_text(line['text'])}")
     if not rows:
         print("Nothing recorded yet.")
 

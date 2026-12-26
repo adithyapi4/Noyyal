@@ -69,6 +69,9 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Many wrong passwords sent at the same moment do not get more than 5 checks: from your PC, `for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' -H 'content-type: application/json' -d '{"username":"nobody","password":"x"}' https://<server>.<tailnet>.ts.net:8443/api/login & done; wait` shows at most five `401` and then `403`/`429`. (This blocks your own address for 24 h: use `noyyal-admin unblock` afterwards.)
 - [ ] The same `/api/ip` call (with your token) with `-H 'X-Forwarded-For: 1.2.3.4'` still shows your real address.
 - [ ] `noyyal-admin blocked` lists it, `noyyal-admin unblock <ip>` frees it.
+- [ ] The sign-in lock is per address: after 5 wrong passwords for your admin name from a spare network, your own phone can still sign in as that admin.
+- [ ] A name with odd characters (`curl -d '{"username":"a\u001b[31mb","password":"x"}' ...`) is logged as `invalid-name`, and `noyyal-admin audit` shows no control characters.
+- [ ] `curl -s http://127.0.0.1:8765/api/health` shows `"logins_without_address":0`; the same call with `-H 'X-Forwarded-For: 1.2.3.4'` returns only `{"ok":true}`.
 - [ ] A locked account says "try again in N seconds", and a user name that does not exist says the same after 5 tries.
 - [ ] Five wrong "current password" entries in Change password block the address too, and `noyyal-admin audit` shows them as "Wrong current password".
 - [ ] A blocked address becomes free by itself after 24 hours (or `noyyal-admin unblock`).

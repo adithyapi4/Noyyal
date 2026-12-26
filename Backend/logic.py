@@ -31,6 +31,13 @@ COMMAND_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 DEVICE_ID_RE = re.compile(r"^g[0-9a-f]{8}$")
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def clean_text(text):
+    """Replace control characters (terminal escapes, line breaks) so nothing typed by a stranger
+    can change what a terminal shows or fake an extra log line."""
+    return _CONTROL_RE.sub("?", str(text))
 _PW_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"   # no look-alike characters (easy to type)
 
 
@@ -360,6 +367,15 @@ def audit_line(row, now):
     elif a == "password_change_failed":
         kind, text = "security", f"Wrong current password when {who} tried to change it" + (
             f" (from {d['ip']})" if d.get("ip") else "")
+    elif a == "login_no_address":
+        kind, text = "security", (f"{d.get('count', '?')} sign-in(s) arrived without a client address, "
+                                  "so per-address limits did not apply (check the Funnel/proxy set-up)")
+    elif a == "events_dropped":
+        kind, text = "security", (f"{d.get('count', '?')} watering event(s) for {name or 'a system'} were not "
+                                  "announced in the last hour (notification rate limit)")
+    elif a == "login_name_brake":
+        kind, text = "security", (f"Many failed sign-ins for the name {who}: only known addresses may "
+                                  "try it for a while")
     elif a == "login_failed_suppressed":
         kind, text = "security", (f"{d.get('count', '?')} more failed sign-ins for unknown user names "
                                   "were not listed individually (flood protection)")
@@ -375,7 +391,7 @@ def audit_line(row, now):
         kind = "system"
         text = f"{who} flashed {name} with {d.get('file', 'firmware')}: " + (
             "finished" if row.get("result") == "ok" else "failed")
-    return {"id": row["id"], "ts": row["ts"], "actor": who, "kind": kind, "text": text}
+    return {"id": row["id"], "ts": row["ts"], "actor": clean_text(who), "kind": kind, "text": clean_text(text)}
 
 
 # ----------------------------------------------------------- login throttle

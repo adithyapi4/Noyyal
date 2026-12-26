@@ -55,10 +55,10 @@ class Validation(unittest.TestCase):
                 logic.validate_config(900, 330, [bad])
 
     def test_payload_shape_matches_firmware(self):
-        p = logic.device_config_payload(3, 900, 330, [sched()])
+        p = logic.device_config_payload(3, 900, 330, logic.validate_config(900, 330, [sched()])["schedules"])
         self.assertEqual(set(p), {"ver", "maxRunSec", "maxDailySec", "tzMin", "catchUp", "schedules"})
         self.assertEqual(p["maxDailySec"], 10800)
-        self.assertEqual(set(p["schedules"][0]), {"en", "days", "h", "m", "dur"})
+        self.assertEqual(set(p["schedules"][0]), {"en", "days", "h", "m", "dur", "every", "anchor"})
 
 
 class Status(unittest.TestCase):
@@ -666,6 +666,121 @@ class Round14Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             logic.check_password_policy("\ud800garden-Wat3r-fall-77", "bob")
         logic.check_password_policy("garden-Wat3r-fall-77 \u00e9\u4e2d", "bob")      # real Unicode is fine
+
+
+class IntervalScheduleTests(unittest.TestCase):
+    NOW = 1_790_000_000                      # a fixed "now" (local day 20_732 at UTC+5:30)
+    TODAY = (NOW + 330 * 60) // 86400
+
+    def every(self, n, **over):
+        over.setdefault("days", 127)
+        return sched(every=n, anchor=self.TODAY, **over)
+
+    def check(self, schedules, max_daily=3600, max_run=900):
+        return logic.validate_config(max_run, 330, schedules, max_daily, now=self.NOW)
+
+    def test_a_valid_interval_schedule_is_kept(self):
+        out = self.check([self.every(2)])["schedules"][0]
+        self.assertEqual((out["every"], out["anchor"], out["days"]), (2, self.TODAY, 127))
+
+    def test_weekday_schedules_get_every_zero(self):
+        out = self.check([sched()])["schedules"][0]
+        self.assertEqual((out["every"], out["anchor"]), (0, 0))
+
+    def test_interval_needs_no_weekday_but_weekday_mode_still_does(self):
+        self.check([self.every(3, days=0)])
+        with self.assertRaises(ValueError):
+            self.check([sched(days=0)])
+
+    def test_bad_intervals_are_refused(self):
+        for bad in (self.every(1), self.every(31), sched(every=-1), sched(every="2", anchor=self.TODAY),
+                    sched(every=True, anchor=self.TODAY), sched(every=2, anchor=0),
+                    sched(every=2, anchor=17999), sched(every=2, anchor=self.TODAY + 367)):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.check([bad])
+
+    def test_a_start_date_up_to_a_year_ahead_is_fine(self):
+        self.check([sched(every=2, anchor=self.TODAY + 366)])
+        self.check([sched(every=2, anchor=18000)])
+
+    def test_the_old_shape_without_the_new_fields_still_validates(self):
+        self.assertEqual(self.check([{"en": True, "days": 5, "h": 6, "m": 0, "dur": 600}])["schedules"][0]["every"], 0)
+
+    def test_two_interval_schedules_at_the_same_time_overlap_only_when_they_meet(self):
+        a = self.every(2, h=6, dur=600)
+        # every 3 days from the same day meets every 2 days every 6 days: the same time of day collides
+        with self.assertRaises(ValueError) as cm:
+            self.check([a, self.every(3, h=6, dur=600)])
+        self.assertIn("overlap", str(cm.exception))
+        # the second one starts the next day, so an every-2 and an every-2 schedule never meet
+        b = sched(every=2, anchor=self.TODAY + 1, days=127, h=6, dur=600)
+        self.check([a, b], max_daily=3600)
+
+    def test_interval_and_weekday_schedules_are_compared_too(self):
+        with self.assertRaises(ValueError):
+            self.check([self.every(2, h=6, dur=600), sched(h=6, m=5, dur=600)])
+        self.check([self.every(2, h=6, dur=600), sched(h=7, dur=600)], max_daily=3600)
+
+    def test_the_daily_limit_counts_interval_runs(self):
+        two = [self.every(2, h=6, dur=600), self.every(2, h=18, dur=600)]
+        self.check(two, max_daily=1202)
+        with self.assertRaises(ValueError) as cm:
+            self.check(two, max_daily=1201)
+        self.assertIn("every 2 days", str(cm.exception))
+
+    def test_runs_two_days_apart_do_not_add_up(self):
+        # one 15 minute run every 2 days needs only 15 minutes (+1 s rounding) of daily budget
+        self.check([self.every(2, dur=900)], max_daily=901)
+        with self.assertRaises(ValueError):
+            self.check([self.every(2, dur=900)], max_daily=900)
+
+    def test_runs_that_cross_midnight_collide_across_the_day_boundary(self):
+        a = sched(every=2, anchor=self.TODAY, h=23, m=50, dur=1200)
+        b = sched(every=2, anchor=self.TODAY + 1, h=0, m=5, dur=300)     # the day after a's start: 00:05
+        with self.assertRaises(ValueError):
+            self.check([a, b])
+
+    def test_worst_case_period_is_still_fast(self):
+        import time as _t
+        t0 = _t.time()
+        self.check([self.every(30, h=6), self.every(29, h=9), self.every(23, h=12)], max_daily=3600)
+        self.assertLess(_t.time() - t0, 3)
+
+    def test_disabled_interval_schedule_is_ignored_for_collisions(self):
+        self.check([self.every(2, h=6, dur=600), self.every(2, h=6, dur=600, en=False)])
+
+    def test_firmware_version_gate(self):
+        self.assertFalse(logic.fw_supports_interval(None))
+        self.assertFalse(logic.fw_supports_interval("1.0.21"))
+        self.assertFalse(logic.fw_supports_interval("garbage"))
+        self.assertFalse(logic.fw_supports_interval("1.0"))
+        self.assertTrue(logic.fw_supports_interval("1.0.22"))
+        self.assertTrue(logic.fw_supports_interval("1.1.0"))
+        self.assertTrue(logic.fw_supports_interval("2.0.0"))
+
+    def test_day_arithmetic_matches_the_firmware(self):
+        # Firmware: run when day >= anchor and (day - anchor) % every == 0; weekday = (day + 4) % 7, Sunday = 0
+        _, runs = logic._expand_runs([{"en": True, "days": 127, "h": 0, "m": 0, "dur": 60, "every": 3, "anchor": 100}])
+        self.assertEqual([st // 86400 % 3 for st, _, _ in runs], [100 % 3] * len(runs))
+        # 1 January 1970 (day 0) was a Thursday = weekday 4
+        _, thursdays = logic._expand_runs([{"en": True, "days": 1 << 4, "h": 0, "m": 0, "dur": 60, "every": 0, "anchor": 0}])
+        self.assertEqual([st // 86400 for st, _, _ in thursdays], [0])
+
+
+class FirmwareIntervalSupportPresent(unittest.TestCase):
+    def test_firmware_has_the_same_rules(self):
+        import os
+        import re
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve", "garden_valve.ino")
+        if not os.path.exists(path):
+            self.skipTest("the firmware folder is not here")
+        src = open(path).read()
+        for needle in ("bool runsOnDay(", "s.every >= 2", "day >= (int32_t)s.anchor",
+                       "(day - (int32_t)s.anchor) % s.every", "(day + 4) % 7",
+                       'o["every"]', 'o["anchor"]', "runsOnDay(s, (int32_t)(local / 86400))"):
+            self.assertIn(needle, src)
+        self.assertEqual(int(re.search(r"MAX_EVERY_DAYS\s*=\s*(\d+)", src).group(1)), logic.MAX_EVERY)
+        self.assertNotIn("t.tm_wday", src.split("void checkSchedules()")[1].split("// Wi-Fi + setup portal")[0])
 
 
 class FirmwareLimitsMatchBackend(unittest.TestCase):

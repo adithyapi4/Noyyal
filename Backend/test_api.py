@@ -341,6 +341,30 @@ class ApiTests(unittest.TestCase):
     def version(self, dev, headers):
         return self.c.get(f"/api/devices/{dev}", headers=headers).json()["config"]["version"]
 
+    def test_every_n_days_schedule_needs_new_enough_controller_firmware(self):
+        dev, ha = self.make_system()
+        today = (int(time.time()) + 330 * 60) // 86400
+        every2 = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 300, "every": 2, "anchor": today}]
+        for state in (None, {"fw": "1.0.21"}):                 # not reported yet / too old: an old controller would water daily
+            appmod.bridge.snapshot.return_value = (state, True, 1.0)
+            r = self.c.put(f"/api/devices/{dev}/config", headers=ha,
+                           json={"schedules": every2, "base_ver": self.version(dev, ha)})
+            self.assertEqual(r.status_code, 422, r.text)
+            self.assertIn("1.0.22", r.json()["detail"])
+        appmod.bridge.snapshot.return_value = ({"fw": "1.0.22"}, True, 1.0)
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha,
+                       json={"schedules": every2, "base_ver": self.version(dev, ha)})
+        self.assertEqual(r.status_code, 200, r.text)
+        got = r.json()["config"]["schedules"][0]
+        self.assertEqual((got["every"], got["anchor"]), (2, today))
+        # weekday schedules never need the new firmware
+        appmod.bridge.snapshot.return_value = (None, None, None)
+        weekly = [{"en": True, "days": 5, "h": 6, "m": 0, "dur": 300}]
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha,
+                       json={"schedules": weekly, "base_ver": self.version(dev, ha)})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["config"]["schedules"][0]["every"], 0)
+
     def test_overlapping_schedules_and_lowering_below_a_schedule(self):
         dev, ha = self.make_system()
         two = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 300}, {"en": True, "days": 127, "h": 6, "m": 0, "dur": 600}]

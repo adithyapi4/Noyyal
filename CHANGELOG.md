@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.22
+**Backend, firmware and app.** Repeat options for schedules, and a 3 minute manual run.
+* **Repeat options.** A schedule can now repeat "Every day", "Every other day", "Every 3 days", 4, 5, 6, 7, 10 or 14 days (the server accepts 2 to 30), or keep using the weekdays you pick. An every-N-days schedule counts from a first day you choose (today or tomorrow, shown with its date); editing it later keeps counting from the same first day unless you choose again. The first day is a local date in the system's timezone, so the controller needs nothing but its own clock.
+* **Firmware 1.0.22 is needed for it.** A controller on older firmware does not know the new setting and would water every day, so the server refuses to save an every-N-days schedule until the controller reports firmware 1.0.22 or later (and says so). Weekday schedules work as before. The controller also disables an every-N-days schedule whose interval it cannot read, rather than watering daily.
+* The overlap and the "maximum water per 24 hours" checks now look at a full repeat of the pattern (up to the least common multiple of 7 and the intervals used), so an every-2-days and an every-3-days schedule that meet every 6 days are caught.
+* **Water now** gets a **3 min** choice next to 1, 5, 10 ... min.
+* Backend change is in `logic.py` and `app.py`; the database needs no change (the two new schedule fields are stored inside the schedule list; older schedules read as "weekdays").
+* Includes 1.0.21: the optional `RELAY_FLOAT_OFF` firmware setting.
+
 ## 1.0.21
 **Firmware** (`garden_valve.ino`); the backend only has a new version number. Found while wiring the first relay.
 * **New option `RELAY_FLOAT_OFF`** for an active-low relay module that cannot be switched fully off from the ESP's 3.3 V (green LED stays lit or dim, the relay stays in or chatters although the controller says "closed"). With `#define RELAY_FLOAT_OFF 1` (and `RELAY_ON_LEVEL = LOW`) "off" releases the pin, so the module's own pull-up to 5 V holds the relay off, and "on" pulls it low. The default is 0: behaviour is unchanged.

@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.21"
+VERSION = "1.0.22"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -730,6 +730,10 @@ class ScheduleIn(BaseModel):
     h: int = Field(ge=0, le=23)
     m: int = Field(ge=0, le=59)
     dur: int = Field(ge=1, le=logic.HARD_CEILING_SEC)
+    # 0 = on the chosen weekdays; 2..30 = every N days, counted from the local day number "anchor"
+    # (days since 1970-01-01 in the system's timezone) and then "days" is not used.
+    every: int = Field(default=0, ge=0, le=logic.MAX_EVERY)
+    anchor: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class ConfigIn(BaseModel):
@@ -1068,10 +1072,10 @@ def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
     try:
         with db.connect() as con:
             con.execute(
-                "INSERT INTO devices(id, name, max_run_sec, tz_min, cfg_ver, schedules, created_at) "
-                "VALUES (?,?,?,?,1,'[]',?)",
-                (dev_id, dev_name, logic.DEFAULT_MAX_RUN_SEC, logic.DEFAULT_TZ_MIN,
-                 int(time.time())))
+                "INSERT INTO devices(id, name, max_run_sec, max_daily_sec, tz_min, cfg_ver, schedules, created_at) "
+                "VALUES (?,?,?,?,?,1,'[]',?)",
+                (dev_id, dev_name, logic.DEFAULT_MAX_RUN_SEC, logic.DEFAULT_MAX_DAILY_SEC,
+                 logic.DEFAULT_TZ_MIN, int(time.time())))
     except Exception:
         broker_user("del", dev_id)
         raise
@@ -1202,6 +1206,14 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
         catch_up = body.catch_up if body.catch_up is not None else bool(old["catch_up"])
         schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
                      else json.loads(old["schedules"]))
+        if body.schedules is not None and any(s.get("en") and s.get("every", 0) >= 2 for s in schedules):
+            # A controller on older firmware ignores the interval and would water EVERY day.
+            fw = (bridge.snapshot(dev_id)[0] or {}).get("fw")
+            if not logic.fw_supports_interval(fw):
+                raise HTTPException(
+                    422, "An every-N-days schedule needs firmware 1.0.22 or later on the controller "
+                         f"({'it reports ' + str(fw) if fw else 'it has not reported its firmware yet: is it online?'}). "
+                         "Update the controller first, or pick weekdays")
         try:
             clean = logic.validate_config(max_run, tz_min, schedules, max_daily)
         except ValueError as exc:

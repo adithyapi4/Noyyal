@@ -149,6 +149,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
       context: context,
       builder: (_) => ScheduleEditor(
         initial: initial,
+        tzMin: _d.config.tzMin,
         maxRunSec: _d.config.maxRunSec,
         canDelete: index != null,
       ),
@@ -349,7 +350,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
 
   List<int> get _durationOptions {
     final max = _d.config.maxRunSec;
-    final options = <int>[60, 300, 600, 900, 1800, 3600].where((s) => s <= max).toList();
+    final options = <int>[60, 180, 300, 600, 900, 1800, 3600].where((s) => s <= max).toList();
     if (!options.contains(max)) options.add(max);
     options.sort();
     return options;
@@ -449,7 +450,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
             for (var i = 0; i < list.length; i++)
               ListTile(
                 title: Text('${fmtTime(list[i].h, list[i].m)} · ${fmtLength(list[i].dur)}'),
-                subtitle: Text(daysSummary(list[i].days)),
+                subtitle: Text(repeatSummary(list[i])),
                 trailing: Switch(
                   value: list[i].en,
                   onChanged: _busy ? null : (v) => _toggleSchedule(i, v),

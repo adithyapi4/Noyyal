@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.21","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.22","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,12 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.21 (or earlier) to 1.0.22:** this adds the schedule repeat options (every day, every other day, every N days) and the 3 minute "Water now" choice.
+1. Copy `Backend/logic.py` and `Backend/app.py` to `/opt/garden-backend/`, then `sudo systemctl restart garden-backend`. The database needs no change.
+2. Install the new app (build the APK as in docs/02; the version is 1.0.22+1).
+3. Flash firmware 1.0.22 on each controller (docs/06 over USB, or the backend's OTA command). **An every-N-days schedule can only be saved once the controller reports firmware 1.0.22 or later**; until then the app shows an error and the weekday options keep working. After flashing, set `RELAY_FLOAT_OFF` and the pins in the sketch as before.
+4. To check: in the app add a schedule, choose "Every other day", pick today or tomorrow, and save. The list shows "Every other day · from Thu 3 Dec". Use a start time 2 minutes ahead with "Today" and watch the controller start it, and confirm it does not start the next day.
+
 **Updating from 1.0.20 to 1.0.21:** firmware only gets the optional `RELAY_FLOAT_OFF` setting (docs/06); the backend only changes its version number. Flash it only if your relay module needs it.
 
 **Updating from 1.0.19 to 1.0.20:** **firmware** (flash over USB, or network update) fixes "TLS error 27" on ESP8266 core 3.1.2; the backend is unchanged except for its version number (copying `app.py` is optional: it only changes the number shown by `/api/health`). No broker change is needed: **if you added the `OPENSSL_CONF` override and `openssl-p256.cnf` while troubleshooting, remove them** (`sudo rm /etc/systemd/system/mosquitto.service.d/override.conf /etc/mosquitto/openssl-p256.cnf && sudo systemctl daemon-reload && sudo systemctl restart mosquitto`); the broker works with its normal settings.

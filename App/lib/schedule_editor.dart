@@ -18,11 +18,13 @@ class ScheduleEditor extends StatefulWidget {
   const ScheduleEditor({
     super.key,
     required this.initial,
+    required this.tzMin,
     required this.maxRunSec,
     required this.canDelete,
   });
 
   final Schedule initial;
+  final int tzMin; // the system's timezone: "today" for an every-N-days schedule is the system's date
   final int maxRunSec;
   final bool canDelete;
 
@@ -35,16 +37,47 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
   static const _names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   static const _bits = [1, 2, 3, 4, 5, 6, 0];
 
+  // The "Repeat" choices: 0 = the weekdays picked below, 1 = every day, N >= 2 = every N days.
+  static const _intervals = [2, 3, 4, 5, 6, 7, 10, 14];
+
   late final Schedule _s;
   final _dur = TextEditingController();
   String? _error;
+  late int _repeat;
+  int? _startChoice; // 0 = today, 1 = tomorrow; null = not chosen (see _anchor)
 
   @override
   void initState() {
     super.initState();
     _s = widget.initial.copy();
     _dur.text = fmtMinutes(_s.dur);
+    _repeat = _s.every >= 2 ? _s.every : (_s.days == 127 ? 1 : 0);
   }
+
+  List<int> get _repeatChoices {
+    final all = <int>[0, 1, ..._intervals];
+    if (!all.contains(_repeat)) all.add(_repeat);
+    return all;
+  }
+
+  String _repeatLabel(int r) => r == 0
+      ? 'Selected weekdays'
+      : r == 1
+          ? 'Every day'
+          : everyLabel(r);
+
+  // Seconds since 1970-01-01 in the system's local time.
+  int get _localNow => DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 + widget.tzMin * 60;
+  int get _today => _localNow ~/ 86400;
+
+  // Today if the start time is still ahead today, otherwise tomorrow.
+  int get _defaultStart => (_s.h * 3600 + _s.m * 60) > (_localNow % 86400) ? 0 : 1;
+
+  // An unchanged every-N-days schedule keeps counting from its own first day.
+  bool get _keepsAnchor =>
+      _repeat >= 2 && widget.initial.every == _repeat && widget.initial.anchor > 0 && _startChoice == null;
+
+  int get _anchor => _keepsAnchor ? widget.initial.anchor : _today + (_startChoice ?? _defaultStart);
 
   @override
   void dispose() {
@@ -81,9 +114,21 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
           'At most ${fmtLength(widget.maxRunSec)} (this system\'s maximum water time)');
       return;
     }
-    if (_s.days == 0) {
+    if (_repeat == 0 && _s.days == 0) {
       setState(() => _error = 'Pick at least one day');
       return;
+    }
+    if (_repeat == 0) {
+      _s.every = 0;
+      _s.anchor = 0;
+    } else if (_repeat == 1) {
+      _s.every = 0;
+      _s.anchor = 0;
+      _s.days = 127;
+    } else {
+      _s.every = _repeat;
+      _s.anchor = _anchor;
+      _s.days = 127; // not used in this mode
     }
     _s.dur = sec;
     Navigator.of(context).pop(ScheduleEditResult.save(_s));
@@ -107,20 +152,57 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
               onTap: _pickTime,
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (var i = 0; i < 7; i++)
-                  FilterChip(
-                    label: Text(_names[i]),
-                    selected: _s.runsOn(_bits[i]),
-                    onSelected: (on) => setState(() {
-                      final mask = 1 << _bits[i];
-                      _s.days = on ? (_s.days | mask) : (_s.days & ~mask);
-                    }),
-                  ),
-              ],
+            InputDecorator(
+              decoration: const InputDecoration(labelText: 'Repeat', border: OutlineInputBorder()),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<int>(
+                  isExpanded: true,
+                  value: _repeat,
+                  items: [
+                    for (final r in _repeatChoices)
+                      DropdownMenuItem<int>(value: r, child: Text(_repeatLabel(r))),
+                  ],
+                  onChanged: (r) => setState(() {
+                    if (r == null) return;
+                    _repeat = r;
+                    if (r == 0 && _s.days == 127) _s.days = 0; // start from a clean slate for hand-picked days
+                  }),
+                ),
+              ),
             ),
+            const SizedBox(height: 8),
+            if (_repeat == 0)
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (var i = 0; i < 7; i++)
+                    FilterChip(
+                      label: Text(_names[i]),
+                      selected: _s.runsOn(_bits[i]),
+                      onSelected: (on) => setState(() {
+                        final mask = 1 << _bits[i];
+                        _s.days = on ? (_s.days | mask) : (_s.days & ~mask);
+                      }),
+                    ),
+                ],
+              ),
+            if (_repeat >= 2) ...[
+              Text(_keepsAnchor
+                  ? 'Counting from ${fmtDay(widget.initial.anchor)}. Pick a day to start counting again.'
+                  : 'First watering:'),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final off in const [0, 1])
+                    ChoiceChip(
+                      label: Text('${off == 0 ? 'Today' : 'Tomorrow'} · ${fmtDay(_today + off)}'),
+                      selected: !_keepsAnchor && (_startChoice ?? _defaultStart) == off,
+                      onSelected: (_) => setState(() => _startChoice = off),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 16),
             TextField(
               controller: _dur,

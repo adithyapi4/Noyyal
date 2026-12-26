@@ -23,8 +23,11 @@
                              reason when ok=false: expired | no_time | already_on | bad | daily_limit | valve_on
     garden/<id>/config  in   retained:
                              {"ver":3,"maxRunSec":900,"maxDailySec":10800,"tzMin":330,
-                              "schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600}, ...up to 3]}
+                              "schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600,"every":0,"anchor":0}, ...up to 3]}
                              days = bitmask, bit0=Sunday ... bit6=Saturday (127 = every day)
+                             every = 0: run on the chosen weekdays. every = 2..30: run every N days instead
+                             (days is then ignored), counted from "anchor" = the first day as days since
+                             1970-01-01 in the controller's local time (tzMin). It never runs before that day.
                              ver must change whenever the config changes
     garden/<id>/state   out  retained JSON status
     garden/<id>/online  out  retained "online" / "offline" (last will)
@@ -52,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.21"
+#define FW_VERSION "1.0.22"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -75,6 +78,7 @@ const uint32_t MIN_MAX_DAILY_SEC     = 60;            // config values outside 6
 const uint32_t MAX_MAX_DAILY_SEC     = 6UL * 3600UL;  // (keep in sync with MAX_MAX_DAILY_SEC in Backend/logic.py)
 const uint32_t DAILY_WINDOW_SEC      = 86400;         // "per day" = any rolling 24 hours
 
+const uint8_t  MAX_EVERY_DAYS      = 30;     // "every N days" schedules (keep in sync with MAX_EVERY in Backend/logic.py)
 const int      DEFAULT_TZ_MIN      = 330;    // India (UTC+5:30); also changeable via config "tzMin"
 const uint8_t  PORTAL_PIN          = D5;     // hold to GND while powering on to force the setup portal
 const uint32_t HEARTBEAT_MS        = 30000;
@@ -97,6 +101,8 @@ static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
 struct Schedule {
   bool     en   = false;
   uint8_t  days = 0;
+  uint8_t  every  = 0;   // 0 = weekdays in "days"; 2..30 = every N days from "anchor"
+  uint16_t anchor = 0;   // first day of an every-N-days schedule: local days since 1970-01-01
   uint8_t  h    = 0;
   uint8_t  m    = 0;
   uint16_t dur  = 0;   // seconds
@@ -338,6 +344,15 @@ void applyConfigJson(JsonVariantConst d) {
       int dur  = o["dur"]  | 0;
       s.en   = o["en"] | false;
       s.days = (uint8_t)(days & 0x7F);
+      int every = o["every"] | 0;
+      int anchor = o["anchor"] | 0;
+      if (every >= 2 && every <= MAX_EVERY_DAYS && anchor >= 1 && anchor <= 65535) {
+        s.every  = (uint8_t)every;
+        s.anchor = (uint16_t)anchor;
+      } else if (every != 0) {
+        s.en = false;                        // an interval we cannot trust: better no watering than every day
+        Serial.println("Schedule with an invalid interval disabled");
+      }
       s.h    = (uint8_t)constrain(h, 0, 23);
       s.m    = (uint8_t)constrain(m, 0, 59);
       s.dur  = (uint16_t)constrain(dur, 0, (int)HARD_CEILING_SEC);
@@ -357,6 +372,8 @@ void saveConfig() {
     JsonObject o = a.add<JsonObject>();
     o["en"]   = cfg.s[i].en;
     o["days"] = cfg.s[i].days;
+    o["every"]  = cfg.s[i].every;
+    o["anchor"] = cfg.s[i].anchor;
     o["h"]    = cfg.s[i].h;
     o["m"]    = cfg.s[i].m;
     o["dur"]  = cfg.s[i].dur;
@@ -536,6 +553,13 @@ void mqttConnect() {
 // Once per boot, as soon as the clock is valid: if a schedule's window (start .. start+duration)
 // is open right now, water for the time that is left. Looks back one day so windows that
 // cross midnight work. Never longer than the maximum water time (openValve caps it).
+// Does this schedule run on that local day? 'day' = whole days since 1970-01-01 in local time
+// (1 January 1970 was a Thursday, weekday 4 with Sunday = 0).
+bool runsOnDay(const Schedule &s, int32_t day) {
+  if (s.every >= 2) return day >= (int32_t)s.anchor && ((day - (int32_t)s.anchor) % s.every) == 0;
+  return (s.days & (1 << ((day + 4) % 7))) != 0;
+}
+
 void catchUpOnce(time_t local) {
   struct tm t;
   gmtime_r(&local, &t);
@@ -545,8 +569,7 @@ void catchUpOnce(time_t local) {
     Schedule &s = cfg.s[i];
     if (!s.en || s.dur == 0) continue;
     for (int back = 0; back <= 1; back++) {
-      int wday = (t.tm_wday - back + 7) % 7;
-      if (!(s.days & (1 << wday))) continue;
+      if (!runsOnDay(s, (int32_t)(local / 86400) - back)) continue;
       int32_t elapsed = back * 86400 + nowSec - (s.h * 3600 + s.m * 60);
       if (elapsed < 0 || elapsed >= (int32_t)s.dur) continue;
       int32_t left = (int32_t)s.dur - elapsed;
@@ -583,7 +606,7 @@ void checkSchedules() {
   for (int i = 0; i < 3; i++) {
     Schedule &s = cfg.s[i];
     if (!s.en || s.dur == 0) continue;
-    if (!(s.days & (1 << t.tm_wday))) continue;
+    if (!runsOnDay(s, (int32_t)(local / 86400))) continue;
     if (s.h == t.tm_hour && s.m == t.tm_min) {
       if (firedKey[i] == key) { Serial.println("Schedule skipped: already started this minute"); break; }
       firedKey[i] = key;                     // a clock step backwards cannot start it twice

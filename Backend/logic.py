@@ -8,12 +8,14 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import unicodedata
 import secrets
 import threading
 import time
+from bisect import bisect_right
 
 # ---- limits (keep MIN_MAX_RUN_SEC / HARD_CEILING_SEC in sync with the firmware) ----
 MIN_MAX_RUN_SEC = 10
@@ -21,6 +23,10 @@ HARD_CEILING_SEC = 2 * 3600
 DEFAULT_MAX_RUN_SEC = 900        # default "maximum water time" for a new system
 DEFAULT_TZ_MIN = 330             # UTC+5:30
 MAX_SCHEDULES = 3
+MAX_EVERY = 30                   # "every N days" schedules: N from 2 to this
+MIN_ANCHOR_DAY = 18000           # a schedule's first day, as days since 1970-01-01 (18000 = year 2019)
+MAX_ANCHOR_AHEAD_DAYS = 366      # ... and at most a year from now
+INTERVAL_MIN_FW = (1, 0, 22)     # the first firmware that understands "every N days"
 MIN_PASSWORD_LEN = 12
 DEFAULT_MAX_DAILY_SEC = 3 * 3600  # default "maximum water per 24 hours" for a new system
 MIN_MAX_DAILY_SEC = 60
@@ -182,7 +188,7 @@ def _int(value, name, lo, hi):
     return value
 
 
-def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DAILY_SEC):
+def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DAILY_SEC, now=None):
     """Validate a full device config. Returns cleaned values or raises ValueError
     with a message that is safe to show to the user."""
     max_run = _int(max_run_sec, "Maximum water time (s)", MIN_MAX_RUN_SEC, HARD_CEILING_SEC)
@@ -203,53 +209,60 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
         hour = _int(s.get("h"), f"{label} hour", 0, 23)
         minute = _int(s.get("m"), f"{label} minute", 0, 59)
         dur = _int(s.get("dur"), f"{label} duration (s)", 1, HARD_CEILING_SEC)
-        if en and days == 0:
+        every = _int(s.get("every", 0), f"{label} repeat interval (days)", 0, MAX_EVERY)
+        if every == 1:
+            raise ValueError(f"{label}: 'every 1 day' is the same as every day: pick all the days instead")
+        anchor = 0
+        if every >= 2:
+            # Every N days, counted from a first day. The day number is the LOCAL date (the system's timezone)
+            # as days since 1970-01-01, so the controller needs nothing but its own clock to decide.
+            today = int((time.time() if now is None else now) + tz * 60) // 86400
+            anchor = _int(s.get("anchor", 0), f"{label} first day", MIN_ANCHOR_DAY, today + MAX_ANCHOR_AHEAD_DAYS)
+            days = 127                       # unused in this mode (kept so older readers still see a valid mask)
+        elif en and days == 0:
             raise ValueError(f"{label}: pick at least one day")
         if dur > max_run:
             raise ValueError(f"{label}: duration {dur} s is more than the "
                              f"maximum water time ({max_run} s)")
-        clean.append({"en": en, "days": days, "h": hour, "m": minute, "dur": dur})
+        clean.append({"en": en, "days": days, "h": hour, "m": minute, "dur": dur,
+                      "every": every, "anchor": anchor})
+    period, runs = _expand_runs(clean)
     # Two schedules must not run at the same time: the controller starts only one valve run at a
-    # time, so the later one would be skipped without a word. (Weeks wrap, so Saturday 23:50 for
+    # time, so the later one would be skipped without a word. (The pattern repeats, so Saturday 23:50 for
     # 20 minutes also collides with Sunday 00:00.)
-    active = [(i, c) for i, c in enumerate(clean, 1) if c["en"]]
-    for a in range(len(active)):
-        for b in range(a + 1, len(active)):
-            (ia, ca), (ib, cb) = active[a], active[b]
-            for da_ in range(7):
-                if not ca["days"] & (1 << da_):
-                    continue
-                for db_day in range(7):
-                    if not cb["days"] & (1 << db_day):
-                        continue
-                    sa = da_ * 86400 + (ca["h"] * 60 + ca["m"]) * 60
-                    sb = db_day * 86400 + (cb["h"] * 60 + cb["m"]) * 60
-                    if _overlap_error(ia, sa, ca["dur"], ib, sb, cb["dur"]):
-                        raise ValueError(
-                            f"Schedule {ia} ({ca['h']:02d}:{ca['m']:02d}, {ca['dur']} s) and schedule {ib} "
-                            f"({cb['h']:02d}:{cb['m']:02d}, {cb['dur']} s) overlap. The controller waters one "
-                            "run at a time, so the later one would be skipped. Start it after the earlier one ends.")
+    ext = sorted(runs + [(st + period, d, i) for st, d, i in runs])
+    live = []                                    # (end, schedule number) of runs still open at this start
+    for st, d, i in ext:
+        live = [x for x in live if x[0] > st]
+        for _end, j in live:
+            if j != i:
+                ia, ib = min(i, j), max(i, j)
+                ca, cb = clean[ia - 1], clean[ib - 1]
+                raise ValueError(
+                    f"Schedule {ia} ({ca['h']:02d}:{ca['m']:02d}, {ca['dur']} s) and schedule {ib} "
+                    f"({cb['h']:02d}:{cb['m']:02d}, {cb['dur']} s) overlap. The controller waters one "
+                    "run at a time, so the later one would be skipped. Start it after the earlier one ends.")
+        live.append((st + d, i))
     # The controller counts the water of any rolling 24 hours, not of a calendar day: when a run starts
     # it counts every run that ENDED in the 24 hours before that moment, at full length, and trims the
     # new run to what is left. So for every run: the other runs that ended in the 24 hours before its
-    # start, plus its own length, must fit in the maximum water per 24 hours (weeks wrap).
-    week = 7 * 86400
+    # start, plus its own length, must fit in the maximum water per 24 hours (the pattern repeats).
+    # The controller rounds every finished run up to a whole second, so each counts one more.
+    ends = sorted((st + d + k * period, d + 1) for st, d, _ in runs for k in (-1, 0, 1))
+    end_times = [e for e, _ in ends]
+    prefix = [0]
+    for _, w in ends:
+        prefix.append(prefix[-1] + w)
     daynames = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
-    runs = []                                    # (start second within the week, duration, schedule number)
-    for idx, c in enumerate(clean, 1):
-        if not c["en"]:
-            continue
-        for wday in range(7):
-            if c["days"] & (1 << wday):
-                runs.append((wday * 86400 + (c["h"] * 60 + c["m"]) * 60, c["dur"], idx))
-    for n, (start, dur, idx) in enumerate(runs):
-        # the controller rounds every finished run up to a whole second, so each counts one more
-        total = dur + 1 + sum(d2 + 1 for m, (s2, d2, _) in enumerate(runs)
-                              if m != n and (start - (s2 + d2)) % week < 86400)
+    for st, d, idx in sorted(runs):
+        lo, hi = bisect_right(end_times, st - 86400), bisect_right(end_times, st)
+        total = d + 1 + prefix[hi] - prefix[lo]
         if total > max_daily:
-            day, rest = divmod(start, 86400)
+            day, rest = divmod(st, 86400)
+            c = clean[idx - 1]
+            when = (f"every {c['every']} days" if c["every"] >= 2 else daynames[(day + 4) % 7])
             raise ValueError(
-                f"Schedule {idx} ({daynames[day]} {rest // 3600:02d}:{rest % 3600 // 60:02d}) would be cut short: "
+                f"Schedule {idx} ({when} {rest // 3600:02d}:{rest % 3600 // 60:02d}) would be cut short: "
                 f"it and the runs that ended in the 24 hours before it add up to {total} s, more than the maximum water "
                 f"per 24 hours ({max_daily} s). Shorten a schedule or raise the daily limit")
     return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean, "max_daily_sec": max_daily}
@@ -261,12 +274,35 @@ def next_config_version(old, now):
     return max(int(old) + 1, int(now))
 
 
-def _overlap_error(label_a, sa, da, label_b, sb, db_):
-    week = 7 * 86400
-    delta = (sb - sa) % week
-    if delta < da or (week - delta) < db_:
-        return True
-    return False
+def _expand_runs(clean):
+    """Every run of the enabled schedules over one full repeat of the pattern, as (start second, length,
+    schedule number). The pattern repeats after the least common multiple of 7 days (weekday schedules)
+    and every interval in use. Day 0 is Thursday 1 January 1970, like the controller's own day count."""
+    active = [(i, c) for i, c in enumerate(clean, 1) if c["en"]]
+    period_days = 1
+    for _, c in active:
+        period_days = math.lcm(period_days, c["every"] if c["every"] >= 2 else 7)
+    runs = []
+    for idx, c in active:
+        tod = (c["h"] * 60 + c["m"]) * 60
+        for d in range(period_days):
+            if c["every"] >= 2:
+                on = (d - c["anchor"]) % c["every"] == 0
+            else:
+                on = bool(c["days"] & (1 << ((d + 4) % 7)))
+            if on:
+                runs.append((d * 86400 + tod, c["dur"], idx))
+    return period_days * 86400, runs
+
+
+def fw_supports_interval(fw):
+    """True when the firmware version a controller reported ("1.0.22") understands "every N days". A
+    controller on older firmware would ignore the interval and water every day, so the server refuses."""
+    try:
+        parts = tuple(int(x) for x in str(fw).split("."))
+    except ValueError:
+        return False
+    return len(parts) == 3 and parts >= INTERVAL_MIN_FW
 
 
 def device_config_payload(ver, max_run_sec, tz_min, schedules, catch_up=False,

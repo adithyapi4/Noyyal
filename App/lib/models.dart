@@ -15,6 +15,8 @@ class Me {
 }
 
 /// One watering schedule. [days] is a bitmask: bit 0 = Sunday ... bit 6 = Saturday.
+/// When [every] is 2 or more the schedule runs every N days instead, counted from the local day number
+/// [anchor] (days since 1970-01-01 in the system's timezone), and [days] is not used.
 class Schedule {
   Schedule({
     required this.en,
@@ -22,6 +24,8 @@ class Schedule {
     required this.h,
     required this.m,
     required this.dur,
+    this.every = 0,
+    this.anchor = 0,
   });
 
   bool en;
@@ -29,6 +33,8 @@ class Schedule {
   int h;
   int m;
   int dur; // seconds
+  int every; // 0 = the weekdays in [days]; 2..30 = every N days
+  int anchor; // first day of an every-N-days schedule
 
   factory Schedule.fromJson(Map<String, dynamic> j) => Schedule(
         en: j['en'] as bool,
@@ -36,11 +42,15 @@ class Schedule {
         h: j['h'] as int,
         m: j['m'] as int,
         dur: j['dur'] as int,
+        every: (j['every'] as int?) ?? 0,
+        anchor: (j['anchor'] as int?) ?? 0,
       );
 
-  Map<String, dynamic> toJson() => {'en': en, 'days': days, 'h': h, 'm': m, 'dur': dur};
+  Map<String, dynamic> toJson() =>
+      {'en': en, 'days': days, 'h': h, 'm': m, 'dur': dur, 'every': every, 'anchor': anchor};
 
-  Schedule copy() => Schedule(en: en, days: days, h: h, m: m, dur: dur);
+  Schedule copy() =>
+      Schedule(en: en, days: days, h: h, m: m, dur: dur, every: every, anchor: anchor);
 
   bool runsOn(int bit) => (days & (1 << bit)) != 0;
 }

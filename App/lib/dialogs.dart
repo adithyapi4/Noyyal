@@ -189,3 +189,10 @@ Future<void> showCredentialsDialog(
     ),
   );
 }
+
+/// The signed-in admin's OWN password, for the actions a stolen session must not be able to do alone
+/// (delete, rotate, raise a limit...). Returns null when the person cancels.
+Future<String?> askOwnPassword(BuildContext context, String ok) async {
+  final v = await askForm(context, 'Your own password', [const FieldSpec('Your own password', obscure: true)], ok: ok);
+  return v == null ? null : v[0];
+}

@@ -30,7 +30,7 @@ Do this in a folder that is **not** the sketch folder:
 
 ```bash
 openssl genrsa -out private.key 2048     # (optional: add -aes256 to protect the key with a passphrase; signing then asks for it each time.
-                                                  #  If the signing step hangs waiting for it, tell me; the key on its own PC drive is still the main protection)
+                                                  #  If the signing step hangs waiting for it, type the passphrase or sign without one; the key on its own PC drive is still the main protection)
 openssl rsa -in private.key -outform PEM -pubout -out public.key
 ```
 

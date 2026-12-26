@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.35"
+#define FW_VERSION "1.0.36"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -324,8 +324,13 @@ bool     closedOnce  = false;
 
 // Returns false (valve stays closed) when the daily limit has no useful time left.
 bool openValve(uint32_t durSec, const char* source) {
-  // 0 (missing) or anything above the max water time is capped to the max water time
-  if (durSec == 0 || durSec > cfg.maxRunSec) durSec = cfg.maxRunSec;
+  // Anything above the max water time is capped to it. 0 is NOT "the maximum": a run with no length is refused
+  // (every caller passes a real length; a deleted or disabled schedule must never water for hours).
+  if (durSec == 0) {
+    Serial.printf("Valve NOT opened (%s): no duration\n", source);
+    return false;
+  }
+  if (durSec > cfg.maxRunSec) durSec = cfg.maxRunSec;
   uint32_t left = budgetLeftSec();           // and never more than what is left of today's limit
   if (left < MIN_MAX_RUN_SEC) {
     lastReason = "daily_limit";
@@ -746,9 +751,12 @@ void checkSchedules() {
   static uint32_t waitSince = 0;
   if (waitIdx >= 0) {
     if (!valveOn) {
+      // The schedule may have been changed or switched off while it waited: use what it is NOW, or nothing.
+      bool stillDue = cfg.s[waitIdx].en && cfg.s[waitIdx].dur > 0;
       uint16_t d = cfg.s[waitIdx].dur;
       waitIdx = -1;
-      if (!openValve(d, "schedule")) Serial.println("Schedule skipped (daily limit)");
+      if (!stillDue) Serial.println("Waiting schedule was changed or switched off: not started");
+      else if (!openValve(d, "schedule")) Serial.println("Schedule skipped (daily limit)");
     } else if (millis() - waitSince >= SCHEDULE_WAIT_MS) {
       waitIdx = -1;
       Serial.println("Schedule skipped: valve still open after the wait");
@@ -1045,7 +1053,7 @@ void loop() {
     if (!mqtt.connected()) {
       // A connection attempt blocks for several seconds when the broker is unreachable. Not while the valve is about
       // to close: it closes on time first (step 1 of the next pass), and the attempt follows afterwards.
-      bool closingSoon = valveOn && (remainingSec() < 8 || budgetLeftSec() < 8);
+      bool closingSoon = valveOn && (remainingSec() < 15 || budgetLeftSec() < 15);
       if (!closingSoon) mqttConnect();
     } else mqtt.loop();
   }

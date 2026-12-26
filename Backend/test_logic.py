@@ -1312,7 +1312,7 @@ class Round21Tests(unittest.TestCase):
         for model in ("UserCreateIn", "UserDevicesIn"):     # the body must really carry the field the handler reads
             self.assertIn("admin_password: str", src.split("class %s(BaseModel):" % model)[1].split("class ")[0])
         dart = self._read("..", "App", "lib", "api.dart")
-        self.assertEqual(dart.count("'admin_password': adminPassword"), 6)
+        self.assertEqual(dart.count("'admin_password': adminPassword"), 8)
 
     def test_reconnect_republishes_through_the_serialised_path(self):
         src = self._read("app.py")
@@ -1369,8 +1369,7 @@ class Round22Tests(unittest.TestCase):
         dele = src.split("def delete_device(")[1].split("@app.post")[0]
         self.assertLess(dele.index("confirm_admin("), dele.index("bridge.retire_device"))
         cfg = src.split("def put_config(")[1].split("# ----")[0]
-        self.assertIn("body.max_run_sec > cur[\"max_run_sec\"]", cfg)
-        self.assertIn("body.max_daily_sec > cur[\"max_daily_sec\"]", cfg)
+        self.assertIn("max_run > old[\"max_run_sec\"] or max_daily > old[\"max_daily_sec\"]", cfg)
         dart = self._read("..", "App", "lib", "api.dart")
         self.assertIn("rotateDevicePassword(String id, String adminPassword)", dart)
         self.assertIn("deleteDevice(String id, String adminPassword)", dart)
@@ -1391,10 +1390,77 @@ class Round22Tests(unittest.TestCase):
 
     def test_firmware_connection_attempts_wait_for_a_closing_valve(self):
         ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
-        self.assertIn("bool closingSoon = valveOn && (remainingSec() < 8 || budgetLeftSec() < 8);", ino)
+        self.assertIn("bool closingSoon = valveOn && (remainingSec() < 15 || budgetLeftSec() < 15);", ino)
         self.assertIn("if (!closingSoon) mqttConnect();", ino)
         self.assertIn('schedules is not a list, ignored', ino)
         self.assertEqual(ino.count("allValid = false;"), 8)
+
+
+class Round23Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_a_run_with_no_length_is_refused_not_given_the_maximum(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        body = ino.split("bool openValve(uint32_t durSec, const char* source) {")[1].split("uint32_t left = budgetLeftSec();")[0]
+        self.assertIn("if (durSec == 0) {", body)
+        self.assertIn("return false;", body)
+        self.assertNotIn("durSec == 0 || durSec >", body)
+
+    def test_a_waiting_schedule_is_checked_again_when_it_starts(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        wait = ino.split("if (waitIdx >= 0) {")[1].split("uint32_t key = ")[0]
+        self.assertIn("cfg.s[waitIdx].en && cfg.s[waitIdx].dur > 0", wait)
+        self.assertLess(wait.index("stillDue"), wait.index("openValve(d"))
+
+    def test_every_openvalve_caller_passes_a_real_length(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        manual = ino.split('uint32_t dur = d["duration"] | 0u;')[1].split("openValve(dur")[0]
+        self.assertIn("if (dur == 0) {", manual)               # Start without a length is refused before openValve
+        self.assertIn("best >= 10", ino)                        # catch-up only with 10 s or more
+
+    def test_the_limit_raise_is_decided_inside_the_transaction(self):
+        src = self._read("app.py")
+        cfg = src.split("def put_config(")[1].split("# ----")[0]
+        self.assertLess(cfg.index("confirm_admin("), cfg.index("BEGIN IMMEDIATE"))
+        self.assertLess(cfg.index("BEGIN IMMEDIATE"), cfg.index("not confirmed"))
+        self.assertNotIn("cur = con.execute", cfg)
+
+    def test_deleting_a_user_and_adding_a_system_are_confirmed(self):
+        src = self._read("app.py")
+        self.assertIn("confirm_admin(admin, body.admin_password, request)", src.split("def delete_user(")[1].split("@app")[0])
+        self.assertIn("confirm_admin(user, body.admin_password, request)", src.split("def create_device(")[1].split("rate_limit_broker()")[0])
+        dart = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("createDevice(String adminPassword, String name)", dart)
+        self.assertIn("deleteUser(int id, String adminPassword)", dart)
+
+    def test_the_password_dialog_is_shared_not_private_to_one_screen(self):
+        # A private method of one State class is invisible to the other screens' classes (a 1.0.36 build failure).
+        import os
+        lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "App", "lib")
+        if not os.path.isdir(lib):
+            self.skipTest("no app folder")
+        dialogs = self._read("..", "App", "lib", "dialogs.dart")
+        self.assertIn("Future<String?> askOwnPassword(BuildContext context, String ok)", dialogs)
+        for name in os.listdir(lib):
+            if not name.endswith(".dart"):
+                continue
+            text = self._read("..", "App", "lib", name)
+            self.assertNotIn("_askOwnPassword", text, name)
+            if "askOwnPassword(context" in text:
+                self.assertIn("import 'dialogs.dart';", text, name)
+
+    def test_a_controller_reporting_a_non_text_ip_gives_a_clean_error(self):
+        import flash
+        for bad in (5, [1], {"a": 1}, None, 1.5):
+            with self.assertRaises(flash.FlashError, msg=repr(bad)):
+                flash.check_target_ip(bad)
+        self.assertEqual(flash.check_target_ip(" 192.168.1.5 "), "192.168.1.5")
 
 
 class Round12Tests(unittest.TestCase):

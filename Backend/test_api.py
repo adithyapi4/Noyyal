@@ -93,7 +93,7 @@ class ApiTests(unittest.TestCase):
 
     def make_system(self, name="Lawn"):
         h, _ = self.auth("admin")
-        r = self.c.post("/api/devices", json={"name": name}, headers=h)
+        r = self.c.post("/api/devices", json={"name": name, "admin_password": PW}, headers=h)
         self.assertEqual(r.status_code, 201, r.text)
         return r.json()["id"], h
 
@@ -255,7 +255,7 @@ class ApiTests(unittest.TestCase):
         old = appmod.broker_user.side_effect
         appmod.broker_user.side_effect = helper
         try:
-            r = self.c.post("/api/devices", headers=h, json={"name": "Lawn"})
+            r = self.c.post("/api/devices", headers=h, json={"name": "Lawn", "admin_password": PW})
         finally:
             appmod.broker_user.side_effect = old
         self.assertEqual(r.status_code, 502)
@@ -455,8 +455,8 @@ class ApiTests(unittest.TestCase):
     def test_system_names_are_checked(self):
         h, _ = self.auth("admin")
         for bad in ("   ", "a‮b", "x​y", "line\nbreak"):
-            self.assertEqual(self.c.post("/api/devices", json={"name": bad}, headers=h).status_code, 422, repr(bad))
-        r = self.c.post("/api/devices", json={"name": "  Lawn  "}, headers=h)
+            self.assertEqual(self.c.post("/api/devices", json={"name": bad, "admin_password": PW}, headers=h).status_code, 422, repr(bad))
+        r = self.c.post("/api/devices", json={"name": "  Lawn  ", "admin_password": PW}, headers=h)
         self.assertEqual(r.json()["name"], "Lawn")
 
     def test_users_cannot_change_the_safety_settings(self):
@@ -574,6 +574,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.request("DELETE", f"/api/devices/{dev}", headers=ha,
                                         json={"admin_password": PW}).status_code, 204)
 
+    def test_deleting_a_user_and_adding_a_system_need_the_admins_own_password(self):
+        ha, _ = self.auth("admin")
+        self.assertEqual(self.c.post("/api/devices", headers=ha, json={"name": "Lawn"}).status_code, 422)
+        r = self.c.post("/api/devices", headers=ha, json={"name": "Lawn", "admin_password": "wrong wrong wrong"})
+        self.assertEqual(r.status_code, 403)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM devices").fetchone()[0], 0)
+        self.assertEqual(self.c.post("/api/devices", headers=ha, json={"name": "Lawn", "admin_password": PW}).status_code, 201)
+        self.assertEqual(self.c.post("/api/users", headers=ha, json={"admin_password": PW, "username": "erin",
+                                                                      "password": NEW_PW}).status_code, 201)
+        url = f"/api/users/{self._uid('erin')}"
+        self.assertEqual(self.c.request("DELETE", url, headers=ha).status_code, 422)
+        self.assertEqual(self.c.request("DELETE", url, headers=ha, json={"admin_password": "wrong wrong wrong"}).status_code, 403)
+        with db.connect() as con:
+            self.assertIsNotNone(con.execute("SELECT 1 FROM users WHERE username='erin'").fetchone())
+        self.assertEqual(self.c.request("DELETE", url, headers=ha, json={"admin_password": PW}).status_code, 204)
+
     def test_a_start_between_two_stops_makes_the_second_stop_a_new_one(self):
         dev, ha = self.make_system()
         appmod.bridge.snapshot.return_value = ({"valve": "off", "cfgVer": 1}, "online", time.time() - 5)
@@ -594,7 +611,7 @@ class ApiTests(unittest.TestCase):
 
     def test_broker_actions_are_limited_per_hour(self):
         h, _ = self.auth("admin")
-        codes = [self.c.post("/api/devices", json={"name": f"S{i}"}, headers=h).status_code for i in range(12)]
+        codes = [self.c.post("/api/devices", json={"name": f"S{i}", "admin_password": PW}, headers=h).status_code for i in range(12)]
         self.assertEqual(codes[:10], [201] * 10)
         self.assertEqual(codes[10:], [429, 429])
 

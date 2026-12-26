@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.35"
+VERSION = "1.0.36"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -760,6 +760,7 @@ class LogoutIn(RefreshIn):
 
 class DeviceCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=40)
+    admin_password: str = Field(min_length=1, max_length=256)     # the admin's OWN current password
 
 
 class ValveIn(BaseModel):
@@ -1120,8 +1121,9 @@ def get_one_device(dev_id: str, user=Depends(current_user)):
 
 
 @app.post("/api/devices", status_code=201)
-def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
+def create_device(body: DeviceCreateIn, request: Request, user=Depends(require_admin)):
     dev_name = valid_name(body.name)
+    confirm_admin(user, body.admin_password, request)
     rate_limit_broker()
     dev_id = logic.new_device_id()
     with db.connect() as con:
@@ -1271,14 +1273,13 @@ def put_config(dev_id: str, body: ConfigIn, request: Request, user=Depends(curre
         # Without the version the client read, a stale list would silently replace newer schedules.
         raise HTTPException(428, "Send base_ver (the settings version you read) together with schedules")
     new_name = valid_name(body.name) if body.name is not None else None
-    if body.max_run_sec is not None or body.max_daily_sec is not None:
-        with db.connect() as con:
-            cur = con.execute("SELECT max_run_sec, max_daily_sec FROM devices WHERE id=?", (dev_id,)).fetchone()
-        if cur and ((body.max_run_sec is not None and body.max_run_sec > cur["max_run_sec"])
-                    or (body.max_daily_sec is not None and body.max_daily_sec > cur["max_daily_sec"])):
-            if not body.admin_password:
-                raise HTTPException(403, "Raising a limit needs your own password")
-            confirm_admin(user, body.admin_password, request)
+    # A password that comes with a limit change is checked FIRST (it is slow, and must not run while the write
+    # lock is held). Whether the save really RAISES a limit is decided below, inside the transaction, against
+    # the value that is stored at that moment: a lowering by someone else cannot turn a raise into "free".
+    confirmed = False
+    if (body.max_run_sec is not None or body.max_daily_sec is not None) and body.admin_password:
+        confirm_admin(user, body.admin_password, request)
+        confirmed = True
     with db.connect() as con:
         # Read, check and write in ONE transaction: another save cannot slip in between and then be
         # undone (for example an admin's lower maximum water time restored by a schedule edit).
@@ -1292,6 +1293,8 @@ def put_config(dev_id: str, body: ConfigIn, request: Request, user=Depends(curre
         name = new_name if new_name is not None else old["name"]
         max_run = body.max_run_sec if body.max_run_sec is not None else old["max_run_sec"]
         max_daily = body.max_daily_sec if body.max_daily_sec is not None else old["max_daily_sec"]
+        if (max_run > old["max_run_sec"] or max_daily > old["max_daily_sec"]) and not confirmed:
+            raise HTTPException(403, "Raising a limit needs your own password")
         tz_min = body.tz_min if body.tz_min is not None else old["tz_min"]
         catch_up = body.catch_up if body.catch_up is not None else bool(old["catch_up"])
         schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
@@ -1483,9 +1486,11 @@ def create_user(body: UserCreateIn, request: Request, admin=Depends(require_admi
 
 
 @app.delete("/api/users/{user_id}", status_code=204)
-def delete_user(user_id: int = Path(ge=1, le=2 ** 62), admin=Depends(require_admin)):
+def delete_user(body: AdminConfirmIn, request: Request, user_id: int = Path(ge=1, le=2 ** 62),
+                admin=Depends(require_admin)):
     if user_id == admin["id"]:
         raise HTTPException(400, "You cannot delete your own account")
+    confirm_admin(admin, body.admin_password, request)
     with db.connect() as con:
         target = _user_row(con, user_id)["username"]
         con.execute("DELETE FROM users WHERE id=?", (user_id,))

@@ -229,9 +229,9 @@ class Api {
   }
 
   // ------------------------------------------------------------ admin
-  Future<NewDevice> createDevice(String name) async {
+  Future<NewDevice> createDevice(String adminPassword, String name) async {
     final data = await _send('POST', '/api/devices',
-        body: {'name': name}, timeout: const Duration(seconds: 90)) as Map<String, dynamic>;
+        body: {'admin_password': adminPassword, 'name': name}, timeout: const Duration(seconds: 90)) as Map<String, dynamic>;
     return NewDevice(
       Device.fromJson(data),
       Credentials.fromJson(data['credentials'] as Map<String, dynamic>),
@@ -269,8 +269,8 @@ class Api {
     return AppUser.fromJson(data as Map<String, dynamic>);
   }
 
-  Future<void> deleteUser(int id) async {
-    await _send('DELETE', '/api/users/$id');
+  Future<void> deleteUser(int id, String adminPassword) async {
+    await _send('DELETE', '/api/users/$id', body: {'admin_password': adminPassword});
   }
 
   Future<void> setUserDevices(int id, String adminPassword, List<String> deviceIds) async {

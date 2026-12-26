@@ -66,12 +66,18 @@ class _SystemsTabState extends State<_SystemsTab> {
   }
 
   Future<void> _add() async {
-    final v = await askForm(context, 'Add a system', [const FieldSpec('Name', hint: 'e.g. Front lawn')],
+    final v = await askForm(
+        context,
+        'Add a system',
+        [
+          const FieldSpec('Name', hint: 'e.g. Front lawn'),
+          const FieldSpec('Your own password', obscure: true),
+        ],
         ok: 'Add');
     if (v == null) return;
     setState(() => _busy = true);
     try {
-      final created = await Api.instance.createDevice(v[0].trim());
+      final created = await Api.instance.createDevice(v[1], v[0].trim());
       await _load();
       if (!mounted) return;
       await showCredentialsDialog(context, created.credentials, created.device.name);
@@ -84,12 +90,6 @@ class _SystemsTabState extends State<_SystemsTab> {
     }
   }
 
-  /// The admin's own password, for the actions a stolen session must not be able to do alone.
-  Future<String?> _askOwnPassword(String ok) async {
-    final v = await askForm(context, 'Your own password', [const FieldSpec('Your own password', obscure: true)], ok: ok);
-    return v == null ? null : v[0];
-  }
-
   Future<void> _rotate(Device d) async {
     final ok = await confirmDialog(
       context,
@@ -99,7 +99,7 @@ class _SystemsTabState extends State<_SystemsTab> {
       ok: 'Generate',
     );
     if (!ok || !mounted) return;
-    final pw = await _askOwnPassword('Confirm');
+    final pw = await askOwnPassword(context, 'Confirm');
     if (pw == null || !mounted) return;
     setState(() => _busy = true);
     try {
@@ -125,7 +125,7 @@ class _SystemsTabState extends State<_SystemsTab> {
           'again over USB.',
     );
     if (!ok || !mounted) return;
-    final pw = await _askOwnPassword('Delete');
+    final pw = await askOwnPassword(context, 'Delete');
     if (pw == null || !mounted) return;
     setState(() => _busy = true);
     try {
@@ -334,9 +334,11 @@ class _UsersTabState extends State<_UsersTab> {
       'They are signed out and lose access. The systems themselves are not affected.',
     );
     if (!ok || !mounted) return;
+    final pw = await askOwnPassword(context, 'Delete');
+    if (pw == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      await Api.instance.deleteUser(u.id);
+      await Api.instance.deleteUser(u.id, pw);
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);

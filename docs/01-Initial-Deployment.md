@@ -46,7 +46,7 @@ sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-ba
 Check the libraries for known problems: `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock`.
 
 Run the tests. They should end with `OK`. (`httpx` is only needed for `test_api.py`, which tests the whole sign-in and settings API against a temporary database;
-without it those tests are skipped and the output says `skipped=19`. They were written without being able to run them against FastAPI, so if one fails, send me the output:
+without it those tests are skipped and the output says `skipped=19`. They were written without being able to run them against FastAPI, so if one fails, keep the output and get it reviewed (a maintainer or an issue report) before you start the service:
 it may be a mistake in the test rather than in the backend.)
 
 ```bash
@@ -166,7 +166,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.35","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.36","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```
@@ -196,11 +196,11 @@ Test **from a phone on mobile data** (Wi-Fi off):
   TOKEN=$(curl -s $BASE/api/login -H 'content-type: application/json' -d '{"username":"<admin>","password":"<password>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
   curl -s $BASE/api/ip -H "authorization: Bearer $TOKEN"        # your phone's address and "ip_rules_active":true
   ```
-  Then repeat the last call with `-H 'X-Forwarded-For: 1.2.3.4'` added: it must still show YOUR address, not 1.2.3.4 (if it shows 1.2.3.4, the proxy passes a client-supplied header through and address blocking could be dodged: stop and tell me).
+  Then repeat the last call with `-H 'X-Forwarded-For: 1.2.3.4'` added: it must still show YOUR address, not 1.2.3.4 (if it shows 1.2.3.4, the proxy passes a client-supplied header through and address blocking could be dodged: stop, and fix the proxy setup before going on).
   If it shows `"ip":null`, blocking by address cannot work (the per-account lockout still does). See docs/03, "IP blocking".
 * A forged forwarding header must not hide you: the same call with `-H 'X-Forwarded-For: 1.2.3.4'` must still show your real
   address, not `1.2.3.4`. **This is a pass/fail step: do it right after the first deployment.** If it shows the forged address, someone could
-  dodge blocks or get your own address blocked: stop and tell me. Afterwards run `curl -s http://127.0.0.1:8765/api/health` on the server:
+  dodge blocks or get your own address blocked: stop, and fix the proxy setup before going on. Afterwards run `curl -s http://127.0.0.1:8765/api/health` on the server:
   `logins_without_address` must stay `0` (anything else means sign-ins reach the backend without a client address, so per-address limits are not
   applying; the activity log also gets a "sign-in(s) arrived without a client address" line).
 

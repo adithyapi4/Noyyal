@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.36
+**Firmware, backend and app** (from the review of 1.0.35).
+* **Firmware: a waiting schedule can no longer water for the maximum time.** The 1.0.34 wait for a back-to-back schedule remembered only the slot number. If a new config deleted or switched off that schedule within the 10 seconds, the slot read as duration 0, and `openValve(0)` treated 0 as "the maximum", up to 2 hours. The wait now checks that the schedule is still enabled with a duration above 0, and `openValve` refuses a run with no length instead of defaulting to the maximum (every caller already passes a real length; this also covers an enabled schedule saved with duration 0).
+* Firmware: a broker connection attempt is not started while the valve is within 15 seconds of closing (it was 8, which was never measured against real handshake times). The independent 12 V cutoff (docs/03) remains the real answer for a stuck valve.
+* **Admin password for deleting a user and adding a system.** Same check and attempt limits as the other account actions. The app asks. An old app cannot do these two until rebuilt.
+* **Raising a limit cannot be raced.** Whether a save raises a limit is now decided inside the write transaction, against the value stored at that moment. A password that comes with the save is checked first.
+* `noyyal-admin flash`: a controller reporting an IP that is not text (a number, a list) gives a clear error instead of a traceback.
+* Docs: removed the leftover "tell me" / "send me" wording; the update steps now include a check that `logins_without_address` is still 0 after a Tailscale update.
+* Looked at and left alone: the `/api/health` details being visible if the proxy ever stops sending forwarding headers (version and broker status only; the check above catches the cause), and ignored `LittleFS` write results (not visible remotely; the backend re-sends the config).
+
 ## 1.0.35
 **Firmware, backend and app** (from the review of 1.0.34).
 * **A Stop is never answered with an old Stop.** Stop, then Start, then Stop within a second used to return the first Stop's id without publishing the second. A Start now clears the "same Stop" record.

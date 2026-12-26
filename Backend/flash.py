@@ -100,8 +100,10 @@ def verify_signature(path, pubkey_path):
 
 def check_target_ip(text):
     """Only ever push to a private LAN IPv4 address."""
+    if not isinstance(text, str):          # the controller reports this itself: a number or a list is not an address
+        raise FlashError(f"Not a valid IP address: {text!r}")
     try:
-        ip = ipaddress.ip_address((text or "").strip())
+        ip = ipaddress.ip_address(text.strip())
     except ValueError:
         raise FlashError(f"Not a valid IP address: {text!r}")
     # Python counts loopback and link-local addresses as "private" too, so rule those out.

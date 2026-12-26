@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.35","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.36","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -185,6 +185,21 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.35 to 1.0.36:** **backend, app and firmware.** Do the backend and the app together (the old app cannot delete a user or add a system against the new backend).
+1. Backend (on the server):
+   ```bash
+   scp Backend/app.py Backend/flash.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/flash.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK` (a line such as "The update did not finish within 0 minutes" in the output is a test of the flash time limit, not an error). The health check should show `"version":"1.0.36"` and `"logins_without_address":0`. If a test fails, keep the traceback and leave the service stopped.
+2. App: copy `App/lib` over yours and rebuild (docs/02 step 8a). Adding a system and deleting a user now ask for your own password.
+3. Firmware (recommended): build next to YOUR `device_config.h`, `server_key.h` and `sign_key.h` and flash as usual. It fixes the waiting-schedule case and refuses a run with no length.
+4. After any Tailscale update, run the health check again: `logins_without_address` must still be `0`. If it is not, the proxy has stopped sending forwarding headers and the per-address protections are off (docs/01, the forged-header test).
+
 **Updating from 1.0.34 to 1.0.35:** **backend, broker permission, app and firmware.** Do the backend and the app together (the old app cannot delete a system, rotate a password or raise a limit against the new backend).
 1. Backend and helpers (on the server):
    ```bash
@@ -202,7 +217,7 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    sudo systemctl restart mosquitto && sleep 5 && sudo systemctl start garden-backend
    curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.35", "mqtt":true
    ```
-   The tests should end in `OK`. If one fails, send me the traceback and leave the service stopped. If the app says "Waiting for the system" after this, `sudo cp` the OLD `acl-backend` back (`#`) and restart Mosquitto, and tell me.
+   The tests should end in `OK`. If one fails, keep the traceback and leave the service stopped. If the app says "Waiting for the system" after this, `sudo cp` the OLD `acl-backend` back (`#`) and restart Mosquitto, and report it with the output of `sudo journalctl -u mosquitto -n 30`.
 2. App: copy `App/lib` over yours, rebuild (docs/02 step 8a), and run `python App\check_android.py <your project>` once (docs/02 step 0). Deleting a system, rotating a password and raising a maximum water time now ask for your own password.
 3. Firmware (optional): build next to YOUR `device_config.h`, `server_key.h` and `sign_key.h` and flash as usual. It only changes how the controller behaves while the broker is unreachable and when a config is malformed.
 4. Folder for firmware files (once): `sudo install -d -o youruser -g garden -m 750 /srv/garden-fw`, then use it instead of `/tmp`.
@@ -218,7 +233,7 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.34"
    ```
-   The tests should end in `OK`. If one fails, send me the traceback and leave the service stopped.
+   The tests should end in `OK`. If one fails, keep the traceback and leave the service stopped.
 2. App: copy `App/lib` over yours and rebuild (docs/02 step 8a). Check: Admin, New user now has a "Your own password" field; choosing systems for an existing user asks for it.
 3. Firmware (optional but it is the schedule fix): in the new `Firmware/garden_valve` folder copy `device_config.h`, `server_key.h` and `sign_key.h` (YOUR real files; the zip only has `.example.h` versions of the keys now), build, and `noyyal-admin flash <id> /tmp/<file>.bin`.
 4. Check: two schedules 15 minutes apart with a 15-minute run both start (the second may log "waiting up to 10 s").
@@ -233,7 +248,7 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.33"
    ```
-   The tests should end in `OK`. This release changes the Stop path, and the API tests for it can only run on the server, so if one fails send me the traceback and leave the service stopped.
+   The tests should end in `OK`. This release changes the Stop path, and the API tests for it can only run on the server, so if one fails, keep the traceback and leave the service stopped.
 2. App (optional): copy `App/lib` over yours and rebuild (docs/02 step 8a). The server address field now accepts only `name.ts.net:8443` or `https://name.ts.net:8443` (no path, user name, query or fragment).
 3. Check: press Stop in the app several times in a row: every press answers "sent", none is refused. Pressing Start on a system you cannot see (or one that does not exist) no longer uses up your Start allowance.
 
@@ -299,7 +314,7 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.30"
    ```
-   The test run should say `OK`. This release changes how refresh tokens are handled, so the first run of the new sign-in tests happens here: if one fails, send me the traceback and do not start the service until we have looked at it.
+   The test run should say `OK`. This release changes how refresh tokens are handled, so the first run of the new sign-in tests happens here: if one fails, keep the traceback and do not start the service until it has been looked at.
 3. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (D5 / LOW / float-off 1 / portal D6) and `noyyal-admin flash <id> /tmp/<file>.bin`.
 4. Check the new firmware keeps setup-page changes: open the setup portal (docs/06), change ONLY the password on the Setup page, press Exit, then power-cycle. The controller must still connect to the broker.
 5. Check Mosquitto after a reboot: `sudo reboot`, then `systemctl status mosquitto --no-pager | head -5` and `sudo ss -ltnp | grep mosquitto`. Both ports must be listening and the app must show the systems Online without you doing anything.
@@ -348,7 +363,7 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 3. Check the daily budget survives an update (once, to settle a doubt about the bootloader's memory):
    * Start a 1-minute manual run and let it finish; note "water left today" in the app.
    * Flash the same firmware again over the network, wait for it to come back online.
-   * "Water left today" must show the same value (less nothing, plus nothing): the 1 minute is still counted. If it shows the full amount again, tell me.
+   * "Water left today" must show the same value (less nothing, plus nothing): the 1 minute is still counted. If it shows the full amount again, the daily budget was not restored: report it.
 4. Check the messages: flash twice in a row without waiting. The second must say it is restarting to clear the old window (not "is sign_key.h readable?").
 
 **Updating from 1.0.25 to 1.0.26:** **backend and app**; the firmware only gets a new version number (optional).

@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.35+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.36+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -63,7 +63,7 @@ minSdk = 23
    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
    ```
 0. After any rebuild on a new machine, and before every release build, run `python App\check_android.py C:\path\to\your\project` (Windows; `python3 App/check_android.py /path/to/project` elsewhere): it lists any of the settings below that are missing (`allowBackup`, `usesCleartextTraffic`, the permissions, `minSdk`, `pubspec.lock`). Keep your generated `android/` folder and `pubspec.yaml`/`pubspec.lock` in your own backup: this zip only carries `lib/` and the resources.
-2. In the `<application` tag set these attributes (add the ones that are missing, change the existing label):
+2. In the `<application` tag set these attributes (add the ones that are missing, change the existing label). **They go on `<application>`, not on `<activity>`: Android ignores `allowBackup` and `usesCleartextTraffic` on an activity, and `check_android.py` reports them as missing there.**
    ```xml
    android:label="Noyyal"
    android:icon="@mipmap/ic_launcher"
@@ -166,7 +166,7 @@ In the existing `buildTypes { release { ... } }` change the signing line to `sig
 ```powershell
 flutter clean
 flutter pub get
-flutter analyze                  # "info" lines (deprecations, style hints) are fine; send me any "error" or "warning" before you build
+flutter analyze                  # "info" lines (deprecations, style hints) are fine; fix any "error" or "warning" before you build
 flutter build apk --release
 ```
 
@@ -196,7 +196,7 @@ cannot be installed over the old app.
    Leave alone: the whole `android\` folder (signing setup, `key.properties`, `google-services.json`), the keystore file, and `pubspec.yaml`
    except for step 3. The package's `App\android-res` folder only matters for a brand new project (section 3); an existing project
    already has those files.
-3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.35+5`. The number after `+`
+3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.36+5`. The number after `+`
    must be higher than the one you built last time (the part before it is just the name shown in the app).
 4. Build:
    ```powershell
@@ -206,7 +206,7 @@ cannot be installed over the old app.
    flutter analyze
    flutter build apk --release
    ```
-   Lines marked "info" in `flutter analyze` are fine. An **error** or a **warning** is not: fix it (or send it to whoever maintains the
+   Lines marked "info" in `flutter analyze` are fine. An **error** or a **warning** is not: fix it (or report it to whoever maintains the
    package) before you build.
 5. Install `build\app\outputs\flutter-apk\app-release.apk` as in section 8: copy it to the phone and open it, or
    `adb install -r build\app\outputs\flutter-apk\app-release.apk`. It installs over the old app; the sign-in and settings survive.

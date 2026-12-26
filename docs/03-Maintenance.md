@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.33","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.34","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -185,6 +185,21 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.33 to 1.0.34:** **backend, app and firmware.** Do the backend and the app together (the old app cannot create users or choose their systems against the new backend).
+1. Backend (on the server):
+   ```bash
+   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.34"
+   ```
+   The tests should end in `OK`. If one fails, send me the traceback and leave the service stopped.
+2. App: copy `App/lib` over yours and rebuild (docs/02 step 8a). Check: Admin, New user now has a "Your own password" field; choosing systems for an existing user asks for it.
+3. Firmware (optional but it is the schedule fix): in the new `Firmware/garden_valve` folder copy `device_config.h`, `server_key.h` and `sign_key.h` (YOUR real files; the zip only has `.example.h` versions of the keys now), build, and `noyyal-admin flash <id> /tmp/<file>.bin`.
+4. Check: two schedules 15 minutes apart with a 15-minute run both start (the second may log "waiting up to 10 s").
+
 **Updating from 1.0.32 to 1.0.33:** **backend and app** (no firmware change: nothing to flash).
 1. Backend (on the server):
    ```bash

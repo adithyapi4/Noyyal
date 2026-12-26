@@ -137,9 +137,9 @@ class ApiTests(unittest.TestCase):
             r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": bad})
             self.assertEqual(r.status_code, 422, bad)
         ha, _ = self.auth("admin")
-        r = self.c.post("/api/users", headers=ha, json={"username": "carol", "password": "carolcarol1234"})
+        r = self.c.post("/api/users", headers=ha, json={"admin_password": PW, "username": "carol", "password": "carolcarol1234"})
         self.assertEqual(r.status_code, 422)
-        r = self.c.post("/api/users", headers=ha, json={"username": "carol", "password": NEW_PW})
+        r = self.c.post("/api/users", headers=ha, json={"admin_password": PW, "username": "carol", "password": NEW_PW})
         self.assertEqual(r.status_code, 201, r.text)
 
     def test_admin_reset_ends_everything(self):
@@ -165,17 +165,31 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.put(f"/api/users/{users['admin']}/password", headers=ha,
                                     json={"admin_password": PW, "new_password": NEW_PW}).status_code, 400)
 
+    def test_creating_users_and_granting_systems_need_the_admins_own_password(self):
+        ha, _ = self.auth("admin")
+        mk = {"username": "dave", "password": NEW_PW}
+        self.assertEqual(self.c.post("/api/users", headers=ha, json=mk).status_code, 422)          # field missing
+        self.assertEqual(self.c.post("/api/users", headers=ha, json={**mk, "admin_password": "wrong wrong wrong"}).status_code, 403)
+        with db.connect() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM users WHERE username='dave'").fetchone())
+        self.assertEqual(self.c.post("/api/users", headers=ha, json={**mk, "admin_password": PW}).status_code, 201)
+        uid = self._uid("dave")
+        url = f"/api/users/{uid}/devices"
+        self.assertEqual(self.c.put(url, headers=ha, json={"device_ids": []}).status_code, 422)
+        self.assertEqual(self.c.put(url, headers=ha, json={"admin_password": "wrong wrong wrong", "device_ids": []}).status_code, 403)
+        self.assertEqual(self.c.put(url, headers=ha, json={"admin_password": PW, "device_ids": []}).status_code, 200)
+
     def test_huge_ids_are_422_not_500(self):
         ha, _ = self.auth("admin")
         big = 2 ** 70
         self.assertEqual(self.c.delete(f"/api/users/{big}", headers=ha).status_code, 422)
         self.assertEqual(self.c.put(f"/api/users/{big}/password", headers=ha,
                                     json={"admin_password": PW, "new_password": NEW_PW}).status_code, 422)
-        self.assertEqual(self.c.put(f"/api/users/{big}/devices", headers=ha, json={"device_ids": []}).status_code, 422)
+        self.assertEqual(self.c.put(f"/api/users/{big}/devices", headers=ha, json={"admin_password": PW, "device_ids": []}).status_code, 422)
 
     def test_creating_the_same_user_twice_is_409(self):
         ha, _ = self.auth("admin")
-        body = {"username": "dupuser", "password": NEW_PW}
+        body = {"admin_password": PW, "username": "dupuser", "password": NEW_PW}
         self.assertEqual(self.c.post("/api/users", headers=ha, json=body).status_code, 201)
         self.assertEqual(self.c.post("/api/users", headers=ha, json=body).status_code, 409)
 
@@ -447,7 +461,7 @@ class ApiTests(unittest.TestCase):
 
     def test_users_cannot_change_the_safety_settings(self):
         dev, ha = self.make_system()
-        self.c.put(f"/api/users/{self._uid('alice')}/devices", headers=ha, json={"device_ids": [dev]})
+        self.c.put(f"/api/users/{self._uid('alice')}/devices", headers=ha, json={"admin_password": PW, "device_ids": [dev]})
         hu, _ = self.auth("alice")
         r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"max_run_sec": 3000})
         self.assertEqual(r.status_code, 403)
@@ -458,7 +472,7 @@ class ApiTests(unittest.TestCase):
 
     def test_a_schedule_save_cannot_undo_the_admins_cap(self):
         dev, ha = self.make_system()
-        self.c.put(f"/api/users/{self._uid('alice')}/devices", headers=ha, json={"device_ids": [dev]})
+        self.c.put(f"/api/users/{self._uid('alice')}/devices", headers=ha, json={"admin_password": PW, "device_ids": [dev]})
         hu, _ = self.auth("alice")
         seen = self.c.get(f"/api/devices/{dev}", headers=hu).json()["config"]["version"]
         r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": 120})     # the admin lowers the cap

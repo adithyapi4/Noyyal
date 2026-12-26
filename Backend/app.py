@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.33"
+VERSION = "1.0.34"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -307,7 +307,7 @@ class Bridge:
             self.known = {r["id"] for r in rows}
         client.subscribe([("garden/+/state", 1), ("garden/+/online", 1), ("garden/+/ack", 1)])
         for row in rows:
-            self.publish_config(row)
+            publish_latest(row["id"])         # the stored row as it is NOW, serialised with the saves
         return True
 
     def _setup_retry(self, client):
@@ -794,6 +794,7 @@ class NotifyIn(BaseModel):
 
 
 class UserCreateIn(BaseModel):
+    admin_password: str = Field(min_length=1, max_length=256)     # the admin's OWN current password
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=logic.MIN_PASSWORD_LEN, max_length=256)
 
@@ -809,6 +810,7 @@ class PasswordChangeIn(BaseModel):
 
 
 class UserDevicesIn(BaseModel):
+    admin_password: str = Field(min_length=1, max_length=256)     # the admin's OWN current password
     device_ids: list[str] = Field(max_length=50)
 
 
@@ -1128,7 +1130,10 @@ def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
                 (dev_id, dev_name, logic.DEFAULT_MAX_RUN_SEC, logic.DEFAULT_MAX_DAILY_SEC,
                  logic.DEFAULT_TZ_MIN, int(time.time())))
     except Exception:
-        broker_user("del", dev_id)
+        try:                         # never let a failed clean-up hide the real error
+            broker_user("del", dev_id)
+        except Exception:
+            log.exception("Could not remove the broker login of %s after a failed insert", dev_id)
         raise
     row = get_device(user, dev_id)
     bridge.add_known(dev_id)
@@ -1384,6 +1389,27 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
     return tokens
 
 
+def confirm_admin(admin, password: str, request: Request) -> None:
+    """The admin proves it is them (their OWN current password), through the same attempt limits as a password
+    change. Used for the actions that could turn a stolen 30-minute token into something permanent."""
+    ip = client_ip(request)
+    refuse_if_blocked(ip)
+    ipk = reserve_ip(ip)
+    wait = pw_throttle.begin(admin["username"])
+    if wait:
+        ip_failed(ipk)
+        raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
+    with db.connect() as con:
+        own = con.execute("SELECT pw_hash FROM users WHERE id=?", (admin["id"],)).fetchone()
+    if not check_password_counted(password, own["pw_hash"], ipk, pw_throttle, admin["username"]):
+        pw_throttle.fail(admin["username"])
+        audit(admin["username"], "password_change_failed", ip=ip)
+        ip_failed(ipk)
+        raise HTTPException(403, "Your own password is wrong")
+    pw_throttle.success(admin["username"])
+    ip_ok(ipk)
+
+
 @app.get("/api/users")
 def list_users(admin=Depends(require_admin)):
     with db.connect() as con:
@@ -1392,8 +1418,9 @@ def list_users(admin=Depends(require_admin)):
 
 
 @app.post("/api/users", status_code=201)
-def create_user(body: UserCreateIn, admin=Depends(require_admin)):
+def create_user(body: UserCreateIn, request: Request, admin=Depends(require_admin)):
     """Creates a regular user with no systems. Admin accounts are only made with manage.py."""
+    confirm_admin(admin, body.admin_password, request)
     name, valid = logic.parse_username(body.username)
     if not valid:
         raise HTTPException(422, "Username must be 3-32 characters: a-z 0-9 . _ -")
@@ -1425,8 +1452,10 @@ def delete_user(user_id: int = Path(ge=1, le=2 ** 62), admin=Depends(require_adm
 
 
 @app.put("/api/users/{user_id}/devices")
-def set_user_devices(body: UserDevicesIn, user_id: int = Path(ge=1, le=2 ** 62), admin=Depends(require_admin)):
+def set_user_devices(body: UserDevicesIn, request: Request, user_id: int = Path(ge=1, le=2 ** 62),
+                     admin=Depends(require_admin)):
     """Choose exactly which systems this user can see (replaces the previous list)."""
+    confirm_admin(admin, body.admin_password, request)
     with db.connect() as con:
         row = _user_row(con, user_id)
         if row["is_admin"]:
@@ -1448,22 +1477,7 @@ def reset_password(body: PasswordResetIn, request: Request, user_id: int = Path(
     # through the same attempt limits as a password change. Your own password goes through /api/me/password.
     if user_id == admin["id"]:
         raise HTTPException(400, "Change your own password under Account, not here")
-    ip = client_ip(request)
-    refuse_if_blocked(ip)
-    ipk = reserve_ip(ip)
-    wait = pw_throttle.begin(admin["username"])
-    if wait:
-        ip_failed(ipk)
-        raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
-    with db.connect() as con:
-        own = con.execute("SELECT pw_hash FROM users WHERE id=?", (admin["id"],)).fetchone()
-    if not check_password_counted(body.admin_password, own["pw_hash"], ipk, pw_throttle, admin["username"]):
-        pw_throttle.fail(admin["username"])
-        audit(admin["username"], "password_change_failed", ip=ip)
-        ip_failed(ipk)
-        raise HTTPException(403, "Your own password is wrong")
-    pw_throttle.success(admin["username"])
-    ip_ok(ipk)
+    confirm_admin(admin, body.admin_password, request)
     with db.connect() as con:
         target = _user_row(con, user_id)["username"]
         policy(body.new_password, target)

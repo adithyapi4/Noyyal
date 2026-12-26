@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.34
+**Firmware, backend and app** (from the review of 1.0.33).
+* **Firmware: back-to-back schedules.** A schedule that came due while the previous run was still open (the first one ending in the same second) was dropped with "valve already open" and never retried. It now waits up to 10 seconds for the valve to close and then starts, through the normal daily and per-run limits. Until a controller is flashed, leave a one-minute gap between back-to-back schedules.
+* **Admin password for two more actions.** Creating a user and changing which systems a user can see now require the admin's OWN password (same checks and attempt limits as a password reset), so a stolen 30-minute token cannot plant a permanent account. The app asks for it (the new-user form has a field; choosing systems for an existing user asks once). An old app cannot do these two things until rebuilt; everything else in it keeps working.
+* Backend: after a broker reconnect the stored settings are republished through the same serialised path as saves; a failed clean-up in "add system" can no longer hide the real error; `noyyal-admin status` and `flash` clean up the text a controller reports before printing it.
+* Firmware folder: `server_key.example.h` and `sign_key.example.h` replace the empty `server_key.h` and `sign_key.h`. Copy each to its real name (your existing real files keep working); the sketch stops with a clear "is missing" message otherwise, and unzipping a new version can no longer overwrite your keys with empty ones.
+* Docs: the refresh-token grace is 120 s (it said 30), a repeated sentence removed.
+
 ## 1.0.33
 **Backend and app** (from the review of 1.0.32). No firmware change.
 * **A Stop is never refused.** Stop had its own allowance of 60 a minute per user, shared by all systems, so a looping client on the owner's account could make the owner's Stop answer 429. Stop now has no request budget at all. To keep a looping client from flooding the broker, a Stop for a system that already had one published less than a second ago is answered with that Stop's id instead of being published again, and a Stop whose publish failed can be retried at once. The README said "never refused"; it is now true.

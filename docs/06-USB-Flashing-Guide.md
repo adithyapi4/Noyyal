@@ -17,7 +17,7 @@ The relay and valve wiring are up to you; set the pin and level in the sketch (s
 ## 2. Get the broker key into the sketch
 
 On the server run `sudo garden-make-cert` (docs/01 step 3a). Save its output as
-`Firmware/garden_valve/server_key.h`, replacing the empty file. **The sketch will not compile with the empty file** (deliberately: it never talks unencrypted).
+`Firmware/garden_valve/server_key.h` (make it by copying `server_key.example.h`). **The sketch will not compile without it, or with it empty** (deliberately: it never talks unencrypted).
 All controllers use the same `server_key.h`.
 
 ## 2b. Get the firmware signing key into the sketch
@@ -31,7 +31,7 @@ openssl rsa -in private.key -outform PEM -pubout -out public.key
 ```
 
 Open `public.key`, copy everything including the `-----BEGIN PUBLIC KEY-----` and `-----END PUBLIC KEY-----` lines, and paste it between the markers in
-`Firmware/garden_valve/sign_key.h` (`R"KEY(` and `)KEY"`). **The sketch will not compile with the empty file.** All controllers use the same `sign_key.h`.
+`Firmware/garden_valve/sign_key.h` (copy `sign_key.example.h` to that name first; the key goes between `R"KEY(` and `)KEY"`). **The sketch will not compile without it, or with it empty.** All controllers use the same `sign_key.h`.
 Keep `private.key` safe and backed up (docs/07): without it you can only update controllers over USB.
 
 ## 3. Edit the sketch
@@ -70,12 +70,12 @@ the transistor inverts the logic, so the old firmware settings on the new wiring
 Whatever you use, **the relay must be silent when off:** after Stop, listen for a minute, and see the soak test in docs/08 section A2.
 
 **An independent cutoff is strongly recommended** (README, "How it keeps the water under control", and docs/03 "Independent cutoff").
-* `FW_VERSION`: shown in the app. Currently `"1.0.33"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.34"`.
 
 ## 3b. Driving the relay properly (recommended for every new build)
 
 The firmware can drive the output two ways. `RELAY_FLOAT_OFF 1` releases the pin when the valve is off and trusts the module to hold itself off. `RELAY_FLOAT_OFF 0` always drives the pin
-(low or high) and, from 1.0.33, writes the "off" level again once a second while the valve is closed, so a glitched output is corrected within a second. The second way is the right one, and
+(low or high) and, from 1.0.32, writes the "off" level again once a second while the valve is closed, so a glitched output is corrected within a second. The second way is the right one, and
 the two wirings below make it work with a 12 V solenoid valve. Build and test either with the valve disconnected, **before** flashing: the new wiring inverts the logic compared with a floating-input module.
 
 **Best: no relay at all, a MOSFET on the valve's negative lead** (a 12 V DC valve needs no mechanical contact):
@@ -111,7 +111,7 @@ Either way, run the silent-when-off tests in docs/08 section A2 before the valve
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.33`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.34`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 
@@ -144,6 +144,7 @@ checked from the very start, before the setup page exists).
 
 | Serial output / symptom | Meaning and fix |
 |---|---|
+| `server_key.h is missing` / `sign_key.h is missing` while compiling | Copy the `.example.h` file to that name (steps 2 and 2b) |
 | `server_key.h is empty` while compiling | Step 2 |
 | `sign_key.h is empty` while compiling | Step 2b |
 | `sign_key.h: the key could not be read` (Serial Monitor) | The key was pasted wrongly. Network updates stay off until you flash again over USB with a correct file |

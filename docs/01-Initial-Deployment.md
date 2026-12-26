@@ -69,8 +69,8 @@ sudo install -m 755 deploy/garden-broker-user /usr/local/sbin/garden-broker-user
 sudo garden-make-cert
 ```
 
-Save the text between the two dashed lines as `Firmware/garden_valve/server_key.h` on your PC, replacing the file
-there. What this key is and how to keep it safe: `docs/07-Keys-and-Secrets.md`.
+Copy `Firmware/garden_valve/server_key.example.h` to `server_key.h` (same folder, on your PC) and put the text between the two dashed lines in the copy
+(the sketch stops with "server_key.h is missing" until the copy exists, and a new zip can never overwrite your real file). What this key is and how to keep it safe: `docs/07-Keys-and-Secrets.md`.
 
 **3b. Broker configuration and permissions:**
 
@@ -166,7 +166,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.33","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.34","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

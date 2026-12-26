@@ -49,13 +49,21 @@
 #include <time.h>
 #include <ArduinoOTA.h>
 #include <WiFiClientSecure.h>
+#if __has_include("server_key.h")
 #include "server_key.h"
+#else
+#error "server_key.h is missing. Copy server_key.example.h to server_key.h and paste the key printed by 'sudo garden-make-cert' (docs/01 step 3a)."
+#endif
+#if __has_include("sign_key.h")
 #include "sign_key.h"
+#else
+#error "sign_key.h is missing. Copy sign_key.example.h to sign_key.h and paste your firmware PUBLIC key (docs/05 A1, docs/06 step 2b)."
+#endif
 #include <Updater.h>
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.33"
+#define FW_VERSION "1.0.34"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -711,6 +719,8 @@ void catchUpOnce(time_t local) {
   }
 }
 
+const uint32_t SCHEDULE_WAIT_MS = 10000;   // how long a due schedule waits for the valve to close
+
 void checkSchedules() {
   static uint32_t lastKey = 0;
   static bool catchUpDone = false;
@@ -726,6 +736,20 @@ void checkSchedules() {
     else lastKey = (uint32_t)(local / 60);
   }
   static uint32_t firedKey[3] = {0, 0, 0};   // the minute each schedule last started
+  // A schedule that came due while the valve was still open (the run before it ends in the same second) waits here
+  // for up to SCHEDULE_WAIT_MS and starts as soon as the valve is closed. Past that it is dropped, as before.
+  static int8_t   waitIdx = -1;
+  static uint32_t waitSince = 0;
+  if (waitIdx >= 0) {
+    if (!valveOn) {
+      uint16_t d = cfg.s[waitIdx].dur;
+      waitIdx = -1;
+      if (!openValve(d, "schedule")) Serial.println("Schedule skipped (daily limit)");
+    } else if (millis() - waitSince >= SCHEDULE_WAIT_MS) {
+      waitIdx = -1;
+      Serial.println("Schedule skipped: valve still open after the wait");
+    }
+  }
   uint32_t key = (uint32_t)(local / 60);     // changes once per minute
   if (key == lastKey) return;
   lastKey = key;
@@ -740,7 +764,7 @@ void checkSchedules() {
       if (firedKey[i] == key) { Serial.println("Schedule skipped: already started this minute"); break; }
       firedKey[i] = key;                     // a clock step backwards cannot start it twice
       if (!valveOn) { if (!openValve(s.dur, "schedule")) Serial.println("Schedule skipped (daily limit)"); }
-      else Serial.println("Schedule skipped: valve already open");
+      else { waitIdx = (int8_t)i; waitSince = millis(); Serial.println("Schedule due while the valve is open: waiting up to 10 s"); }
       break;
     }
   }

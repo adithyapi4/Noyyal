@@ -243,7 +243,7 @@ def cmd_status(a):
                        ("rst", "Last restart"), ("relayOps", "Relay changes since boot"), ("rssi", "Wi-Fi signal"),
                        ("heap", "Free memory")):
         if key in state:
-            print(f"{label:<25}: {state[key]}")
+            print(f"{label:<25}: {logic.clean_text(state[key])}")
 
 
 def cmd_flash(a):
@@ -290,7 +290,7 @@ def cmd_flash(a):
         print(f"Address  : {ip}")
         print(f"Firmware : {a.firmware} ({size} bytes)")
         if current_fw:
-            print(f"Running  : {current_fw}")
+            print(f"Running  : {logic.clean_text(current_fw)}")
         if a.dry_run:
             print("Dry run. It would ask the controller to open a 5 minute update window with a one-time "
                   "password, then run:\n  " + flash.describe(espota, ip, a.firmware))
@@ -325,7 +325,7 @@ def cmd_flash(a):
             except flash.FlashError:
                 continue
             if online == "online" and state and state.get("uptime", 10 ** 9) < 120:
-                print(f"Done. The controller is back and reports firmware {state.get('fw', '?')}.")
+                print(f"Done. The controller is back and reports firmware {logic.clean_text(state.get('fw', '?'))}.")
                 return
         print("The upload finished, but the controller has not reported back yet. "
               "Check the app: the system's info line shows the firmware version.")

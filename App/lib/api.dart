@@ -260,9 +260,10 @@ class Api {
     return list.map((e) => AppUser.fromJson(e as Map<String, dynamic>)).toList();
   }
 
-  Future<AppUser> createUser(String username, String password) async {
+  /// [adminPassword] is the signed-in admin's OWN password (a stolen session alone must not plant an account).
+  Future<AppUser> createUser(String adminPassword, String username, String password) async {
     final data = await _send('POST', '/api/users',
-        body: {'username': username, 'password': password});
+        body: {'admin_password': adminPassword, 'username': username, 'password': password});
     return AppUser.fromJson(data as Map<String, dynamic>);
   }
 
@@ -270,8 +271,9 @@ class Api {
     await _send('DELETE', '/api/users/$id');
   }
 
-  Future<void> setUserDevices(int id, List<String> deviceIds) async {
-    await _send('PUT', '/api/users/$id/devices', body: {'device_ids': deviceIds});
+  Future<void> setUserDevices(int id, String adminPassword, List<String> deviceIds) async {
+    await _send('PUT', '/api/users/$id/devices',
+        body: {'admin_password': adminPassword, 'device_ids': deviceIds});
   }
 
   /// [adminPassword] is the signed-in admin's OWN password: a stolen session alone cannot take over an account.

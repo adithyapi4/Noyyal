@@ -1272,6 +1272,67 @@ class Round13Tests(unittest.TestCase):
         self.assertIn("_healed_audited", src)
 
 
+class Round21Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_a_schedule_due_while_the_valve_is_open_waits_ten_seconds(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("SCHEDULE_WAIT_MS = 10000", ino)
+        body = ino.split("void checkSchedules() {")[1].split("// Wi-Fi + setup portal")[0]
+        self.assertIn("waitIdx = (int8_t)i;", body)
+        # the waiting schedule is handled BEFORE the once-a-minute return, so it is looked at every pass
+        self.assertLess(body.index("if (waitIdx >= 0)"), body.index("if (key == lastKey) return;"))
+        self.assertIn("openValve(d, \"schedule\")", body)       # still goes through the normal caps
+        self.assertIn("millis() - waitSince >= SCHEDULE_WAIT_MS", body)
+
+    def test_key_files_are_user_owned_like_device_config(self):
+        import os
+        base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve")
+        if not os.path.isdir(base):
+            self.skipTest("no firmware folder")
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        for name in ("server_key", "sign_key"):
+            self.assertIn('#if __has_include("%s.h")' % name, ino)
+            self.assertTrue(os.path.exists(os.path.join(base, name + ".example.h")))
+            self.assertIn("%s.h is missing" % name, ino)
+
+    def test_creating_users_and_granting_systems_need_the_admins_password(self):
+        src = self._read("app.py")
+        self.assertIn("def confirm_admin(", src)
+        create = src.split("def create_user(")[1].split("@app.delete")[0]
+        self.assertLess(create.index("confirm_admin("), create.index("policy("))
+        grant = src.split("def set_user_devices(")[1].split("@app.put")[0]
+        self.assertIn("confirm_admin(admin, body.admin_password, request)", grant)
+        for model in ("UserCreateIn", "UserDevicesIn"):     # the body must really carry the field the handler reads
+            self.assertIn("admin_password: str", src.split("class %s(BaseModel):" % model)[1].split("class ")[0])
+        dart = self._read("..", "App", "lib", "api.dart")
+        self.assertEqual(dart.count("'admin_password': adminPassword"), 3)
+
+    def test_reconnect_republishes_through_the_serialised_path(self):
+        src = self._read("app.py")
+        setup = src.split("def _setup(self, client):")[1].split("def _setup_retry")[0]
+        self.assertIn("publish_latest(row[\"id\"])", setup)
+        self.assertNotIn("self.publish_config(row)", setup)
+
+    def test_a_failed_cleanup_cannot_hide_the_real_error(self):
+        src = self._read("app.py")
+        tail = src.split("INSERT INTO devices")[1].split("row = get_device(user, dev_id)")[0]
+        self.assertIn("try:", tail)
+        self.assertIn("log.exception", tail)
+
+    def test_the_terminal_tool_cleans_what_a_controller_reports(self):
+        src = self._read("manage.py")
+        self.assertIn("logic.clean_text(state[key])", src)
+        self.assertIn("logic.clean_text(current_fw)", src)
+        self.assertIn("logic.clean_text(state.get('fw', '?'))", src)
+
+
 class Round12Tests(unittest.TestCase):
     def test_flooding_with_made_up_names_does_not_wipe_a_real_names_failures(self):
         f = logic.FailCounter(max_fails=10, window_sec=900, max_keys=5000)

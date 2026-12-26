@@ -238,14 +238,16 @@ class _UsersTabState extends State<_UsersTab> {
       [
         const FieldSpec('Username', hint: 'letters, numbers and . _ -'),
         const FieldSpec('Password', obscure: true, hint: 'At least 12 characters'),
+        const FieldSpec('Your own password', obscure: true),
       ],
       ok: 'Create',
     );
     if (v == null) return;
     setState(() => _busy = true);
     AppUser? created;
+    final adminPw = v[2];
     try {
-      created = await Api.instance.createUser(v[0].trim().toLowerCase(), v[1]);
+      created = await Api.instance.createUser(v[2], v[0].trim().toLowerCase(), v[1]);
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
@@ -256,19 +258,26 @@ class _UsersTabState extends State<_UsersTab> {
     }
     // A new user sees nothing until the admin picks systems, so offer that right away.
     if (created != null && mounted && _devices.isNotEmpty) {
-      await _chooseSystems(created);
+      await _chooseSystems(created, adminPassword: adminPw);
     }
   }
 
-  Future<void> _chooseSystems(AppUser u) async {
+  Future<void> _chooseSystems(AppUser u, {String? adminPassword}) async {
     final picked = await showDialog<List<String>>(
       context: context,
       builder: (_) => _AccessDialog(user: u, devices: _devices),
     );
     if (picked == null || !mounted) return;
+    // Right after creating a user the password just typed is used again; otherwise it is asked for here.
+    var pw = adminPassword;
+    if (pw == null) {
+      final v = await askForm(context, 'Confirm', [const FieldSpec('Your own password', obscure: true)], ok: 'Save');
+      if (v == null || !mounted) return;
+      pw = v[0];
+    }
     setState(() => _busy = true);
     try {
-      await Api.instance.setUserDevices(u.id, picked);
+      await Api.instance.setUserDevices(u.id, pw, picked);
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);

@@ -54,6 +54,7 @@ class ApiTests(unittest.TestCase):
         appmod.pw_throttle = logic.LoginThrottle()
         appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
         appmod.stop_limiter = logic.RateLimiter(max_events=60, window_sec=60, max_keys=500)
+        appmod.refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)
         appmod._stop_audited.clear()
         appmod.broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
         appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)

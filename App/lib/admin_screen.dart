@@ -59,6 +59,9 @@ class _SystemsTabState extends State<_SystemsTab> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Something unexpected went wrong. Try again.');
     }
   }
 
@@ -74,6 +77,8 @@ class _SystemsTabState extends State<_SystemsTab> {
       await showCredentialsDialog(context, created.credentials, created.device.name);
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -95,6 +100,8 @@ class _SystemsTabState extends State<_SystemsTab> {
       await showCredentialsDialog(context, c, d.name);
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -115,6 +122,8 @@ class _SystemsTabState extends State<_SystemsTab> {
       await Api.instance.deleteDevice(d.id);
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       // Reload either way: the system may already be gone even if a later step failed.
       await _load();
@@ -216,6 +225,9 @@ class _UsersTabState extends State<_UsersTab> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Something unexpected went wrong. Try again.');
     }
   }
 
@@ -237,6 +249,8 @@ class _UsersTabState extends State<_UsersTab> {
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -258,6 +272,8 @@ class _UsersTabState extends State<_UsersTab> {
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -285,6 +301,8 @@ class _UsersTabState extends State<_UsersTab> {
       if (mounted) _snack(context, 'Password changed for ${u.username}');
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -303,6 +321,8 @@ class _UsersTabState extends State<_UsersTab> {
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
+    } catch (_) {
+      if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

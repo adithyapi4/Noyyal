@@ -134,7 +134,7 @@ Do one controller at a time and check it in the app before doing the next.
 * A broker key change (`garden-make-cert --renew`) requires re-flashing **every** controller with the new `server_key.h` over USB. Until then they cannot connect to the
   broker, so the update window cannot be opened. Do not renew the key unless you must.
 * A signing key change (new `private.key`) also means re-flashing every controller over USB with the new `sign_key.h`.
-* While `espota.py` runs, the one-time password is visible in the server's process list (docs/03, "Server hardening"). It stops working
-  after that update (or after 5 minutes), so seeing it is harmless afterwards.
+* The one-time update password is passed to `espota.py` through standard input (point 0 above), so it does not appear in the server's process list. It stops working
+  after that update (or after 5 minutes) anyway.
 * Signing protects the *firmware*. The update itself still travels unencrypted on your LAN, and anyone with a USB cable and physical access can
   flash a controller. Keep the controllers on a trusted network (not a guest or shared Wi-Fi).

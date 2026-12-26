@@ -36,6 +36,8 @@ class _ActivityTabState extends State<ActivityTab> {
       });
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Something unexpected went wrong. Try again.');
     } finally {
       if (mounted) setState(() => _loading = false);
     }

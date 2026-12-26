@@ -507,6 +507,10 @@ class _DeviceScreenState extends State<DeviceScreen> {
       if (!mounted) return;
       setState(() => _d = before);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _d = before);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Something unexpected went wrong. Try again.')));
     }
   }
 

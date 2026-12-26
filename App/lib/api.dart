@@ -137,8 +137,12 @@ class Api {
       req.headers['content-type'] = 'application/json';
       if (auth && _access != null) req.headers['authorization'] = 'Bearer $_access';
       if (body != null) req.body = jsonEncode(body);
-      final streamed = await _client.send(req).timeout(timeout);
-      return await http.Response.fromStream(streamed);
+      // The time limit covers the whole answer, the body too: a server that stalls half way through
+      // must not leave a request (and the screen's refresh loop behind it) hanging for ever.
+      return await (() async {
+        final streamed = await _client.send(req);
+        return http.Response.fromStream(streamed);
+      })().timeout(timeout);
     } on TimeoutException {
       throw ApiException(0, 'The server did not answer. Check your connection.');
     } on HandshakeException {

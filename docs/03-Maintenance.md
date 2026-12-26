@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.22","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.23","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,8 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.22 to 1.0.23:** copy `Backend/logic.py` and `Backend/app.py` to `/opt/garden-backend/` and restart the service (no database change), install the new app, and flash firmware 1.0.23. To check the budget: start a 5 minute run, press the board's reset button after 2 minutes, then look at the app: "left today" must be about 5 minutes lower than before the run, not back to the full amount.
+
 **Updating from 1.0.21 (or earlier) to 1.0.22:** this adds the schedule repeat options (every day, every other day, every N days) and the 3 minute "Water now" choice.
 1. Copy `Backend/logic.py` and `Backend/app.py` to `/opt/garden-backend/`, then `sudo systemctl restart garden-backend`. The database needs no change.
 2. Install the new app (build the APK as in docs/02; the version is 1.0.22+1).

@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.22"
+#define FW_VERSION "1.0.23"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -171,17 +171,50 @@ uint32_t effDurSec() { return reqDurSec < cfg.maxRunSec ? reqDurSec : cfg.maxRun
 
 // ---- daily water limit: at most cfg.maxDailySec of watering in any 24 hours -------------------
 // Counted from the controller's uptime (not the clock), so a spoofed or wrong time cannot add water.
-uint32_t uptimeSec() {                       // seconds since power-on, survives millis() rollover
+uint32_t uptimeBase = 0;                     // where the counter below starts after a software reset (see budgetRestore)
+uint32_t uptimeSec() {                       // seconds of running time, survives millis() rollover
   static uint32_t lastMs = 0, rolls = 0;
   uint32_t ms = millis();
   if (ms < lastMs) rolls++;
   lastMs = ms;
-  return (uint32_t)((((uint64_t)rolls << 32) | ms) / 1000ULL);
+  return uptimeBase + (uint32_t)((((uint64_t)rolls << 32) | ms) / 1000ULL);
 }
 
 struct Run { uint32_t endS; uint32_t dur; };  // a finished run: when it ended (uptime s) and how long it lasted
 Run     runs[32];
 uint8_t nRuns = 0;
+
+// ---- the daily budget survives a software reset -------------------------------------------
+// The ESP8266 keeps its RTC user memory through crashes, watchdog resets, the reset button and update
+// reboots (not through a power cut). Without this a crash or brownout loop started every boot with an
+// empty budget. Time while the board is down counts as zero, so the budget is never too generous.
+const uint32_t RTC_MAGIC = 0x4E594C32;       // "NYL2"
+const uint32_t RTC_BLOCK = 0;                // first 4-byte block of the user area (it has 128)
+uint32_t pendingSec = 0;                     // > 0 while the valve is open: the planned length of that run
+
+struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[32]; };
+
+// (No custom type in the signature: the Arduino IDE puts the prototypes of all functions above every struct.)
+uint32_t rtcCrc(const uint8_t *p, size_t n) {
+  uint32_t c = 0xFFFFFFFFUL;
+  for (size_t i = 0; i < n; i++) {
+    c ^= p[i];
+    for (uint8_t k = 0; k < 8; k++) c = (c >> 1) ^ ((c & 1) ? 0xEDB88320UL : 0UL);
+  }
+  return ~c;
+}
+
+void budgetSave() {
+  RtcBudget b;
+  memset(&b, 0, sizeof(b));
+  b.magic   = RTC_MAGIC;
+  b.base    = uptimeSec();
+  b.pending = pendingSec;
+  b.n       = nRuns;
+  memcpy(b.runs, runs, sizeof(runs));
+  b.crc     = rtcCrc((const uint8_t *)&b + 8, sizeof(b) - 8);   // everything after magic and crc
+  ESP.rtcUserMemoryWrite(RTC_BLOCK, (uint32_t *)&b, sizeof(b));
+}
 
 void recordRun(uint32_t dur) {
   if (dur == 0) return;
@@ -196,6 +229,23 @@ void recordRun(uint32_t dur) {
     nRuns--;
   }
   runs[nRuns++] = { nowS, dur };
+  budgetSave();
+}
+
+void budgetRestore() {
+  RtcBudget b;
+  if (!ESP.rtcUserMemoryRead(RTC_BLOCK, (uint32_t *)&b, sizeof(b))) return;
+  if (b.magic != RTC_MAGIC || b.crc != rtcCrc((const uint8_t *)&b + 8, sizeof(b) - 8) || b.n > 32 || b.pending > HARD_CEILING_SEC) return;
+  for (uint32_t i = 0; i < b.n; i++)
+    if (b.runs[i].endS > b.base) return;                 // not something we wrote
+  uptimeBase = b.base;                                   // carry on the same clock
+  nRuns = (uint8_t)b.n;
+  memcpy(runs, b.runs, sizeof(runs));
+  Serial.printf("Daily budget restored after a reset: %u run(s)\n", (unsigned)nRuns);
+  if (b.pending > 0) {                                   // the valve was open when it reset: count the whole plan
+    Serial.printf("The valve was open at the reset: counting %u s\n", (unsigned)b.pending);
+    recordRun(b.pending);
+  }
 }
 
 uint32_t usedSec() {                         // watering seconds in the last 24 h, including the run in progress
@@ -259,6 +309,8 @@ bool openValve(uint32_t durSec, const char* source) {
   openedAt  = millis();
   valveSrc  = source;
   valveOn   = true;
+  pendingSec = durSec;                       // if the board resets now, the budget still counts this run
+  budgetSave();
   relayWrite(true);
   Serial.printf("Valve ON for %u s (%s)\n", durSec, source);
   publishState();
@@ -267,7 +319,11 @@ bool openValve(uint32_t durSec, const char* source) {
 
 void closeValve(const char* why) {
   relayWrite(false);
-  if (valveOn) recordRun((millis() - openedAt + 999) / 1000);
+  if (valveOn) {
+    pendingSec = 0;
+    recordRun((millis() - openedAt + 999) / 1000);
+    budgetSave();                            // also when the run was 0 s long: clears the "open" mark
+  }
   valveOn    = false;
   lastReason = why;
   Serial.printf("Valve OFF (%s)\n", why);
@@ -729,6 +785,7 @@ void setup() {
   relayOff();
 
   Serial.begin(115200);
+  budgetRestore();   // the daily water budget survives a crash or a reset (not a power cut)
   Serial.println();
   Serial.println("Garden valve controller " FW_VERSION);
 
@@ -778,6 +835,8 @@ void setup() {
         ec->qlen = 65;
       }
     }
+    if (ec->curve != BR_EC_secp256r1)              // only a warning: this field was not verified on core 3.1.2
+      Serial.printf("Warning: the broker key reports curve %d, not P-256 (%d)\n", (int)ec->curve, (int)BR_EC_secp256r1);
     if (ec->qlen != 65 || ec->q[0] != 0x04) {      // not a usable P-256 point: refuse to talk rather than fail oddly
       delete serverKey;
       serverKey = new BearSSL::PublicKey();         // an empty key: neither RSA nor EC

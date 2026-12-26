@@ -695,13 +695,17 @@ class IntervalScheduleTests(unittest.TestCase):
     def test_bad_intervals_are_refused(self):
         for bad in (self.every(1), self.every(31), sched(every=-1), sched(every="2", anchor=self.TODAY),
                     sched(every=True, anchor=self.TODAY), sched(every=2, anchor=0),
-                    sched(every=2, anchor=17999), sched(every=2, anchor=self.TODAY + 367)):
+                    sched(every=2, anchor=17999), sched(every=2, anchor=self.TODAY + 2)):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 self.check([bad])
 
-    def test_a_start_date_up_to_a_year_ahead_is_fine(self):
-        self.check([sched(every=2, anchor=self.TODAY + 366)])
-        self.check([sched(every=2, anchor=18000)])
+    def test_the_first_day_is_today_or_tomorrow_at_the_latest(self):
+        self.check([sched(every=2, anchor=self.TODAY)])
+        self.check([sched(every=2, anchor=self.TODAY + 1)])
+        self.check([sched(every=2, anchor=18000)])          # an old first day (an existing schedule) stays valid
+        for far in (self.TODAY + 2, self.TODAY + 30, self.TODAY + 366):
+            with self.assertRaises(ValueError, msg=str(far)):
+                self.check([sched(every=2, anchor=far)])
 
     def test_the_old_shape_without_the_new_fields_still_validates(self):
         self.assertEqual(self.check([{"en": True, "days": 5, "h": 6, "m": 0, "dur": 600}])["schedules"][0]["every"], 0)
@@ -778,6 +782,9 @@ class FirmwareIntervalSupportPresent(unittest.TestCase):
         for needle in ("bool runsOnDay(", "s.every >= 2", "day >= (int32_t)s.anchor",
                        "(day - (int32_t)s.anchor) % s.every", "(day + 4) % 7",
                        'o["every"]', 'o["anchor"]', "runsOnDay(s, (int32_t)(local / 86400))"):
+            self.assertIn(needle, src)
+        for needle in ("rtcUserMemoryWrite", "rtcUserMemoryRead", "void budgetRestore()", "uptimeBase + (uint32_t)",
+                       "pendingSec = durSec;", "budgetRestore();   //", "BR_EC_secp256r1"):
             self.assertIn(needle, src)
         self.assertEqual(int(re.search(r"MAX_EVERY_DAYS\s*=\s*(\d+)", src).group(1)), logic.MAX_EVERY)
         self.assertNotIn("t.tm_wday", src.split("void checkSchedules()")[1].split("// Wi-Fi + setup portal")[0])

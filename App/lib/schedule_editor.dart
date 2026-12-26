@@ -77,7 +77,12 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
   bool get _keepsAnchor =>
       _repeat >= 2 && widget.initial.every == _repeat && widget.initial.anchor > 0 && _startChoice == null;
 
-  int get _anchor => _keepsAnchor ? widget.initial.anchor : _today + (_startChoice ?? _defaultStart);
+  // Today is only possible while the start time is still ahead; after that the first watering would
+  // otherwise fall N days later instead of today.
+  bool get _todayOpen => (_s.h * 3600 + _s.m * 60) > (_localNow % 86400);
+  int get _choice => (_startChoice == 0 && !_todayOpen) ? 1 : (_startChoice ?? _defaultStart);
+
+  int get _anchor => _keepsAnchor ? widget.initial.anchor : _today + _choice;
 
   @override
   void dispose() {
@@ -197,8 +202,8 @@ class _ScheduleEditorState extends State<ScheduleEditor> {
                   for (final off in const [0, 1])
                     ChoiceChip(
                       label: Text('${off == 0 ? 'Today' : 'Tomorrow'} · ${fmtDay(_today + off)}'),
-                      selected: !_keepsAnchor && (_startChoice ?? _defaultStart) == off,
-                      onSelected: (_) => setState(() => _startChoice = off),
+                      selected: !_keepsAnchor && _choice == off,
+                      onSelected: (off == 0 && !_todayOpen) ? null : (_) => setState(() => _startChoice = off),
                     ),
                 ],
               ),

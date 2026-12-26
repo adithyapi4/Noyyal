@@ -147,7 +147,10 @@ Future<void> showCredentialsDialog(
   return showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (ctx) => AlertDialog(
+    // Android's Back button must not close it either: the password is shown only once.
+    builder: (ctx) => PopScope(
+      canPop: false,
+      child: AlertDialog(
       title: Text('Set up "$systemName"'),
       content: SingleChildScrollView(
         child: Column(
@@ -169,6 +172,7 @@ Future<void> showCredentialsDialog(
       actions: [
         FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
       ],
+    ),
     ),
   );
 }

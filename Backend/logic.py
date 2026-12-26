@@ -25,7 +25,7 @@ DEFAULT_TZ_MIN = 330             # UTC+5:30
 MAX_SCHEDULES = 3
 MAX_EVERY = 30                   # "every N days" schedules: N from 2 to this
 MIN_ANCHOR_DAY = 18000           # a schedule's first day, as days since 1970-01-01 (18000 = year 2019)
-MAX_ANCHOR_AHEAD_DAYS = 366      # ... and at most a year from now
+MAX_ANCHOR_AHEAD_DAYS = 1        # ... and at most tomorrow: a wrong phone date must not park a schedule for months
 INTERVAL_MIN_FW = (1, 0, 22)     # the first firmware that understands "every N days"
 MIN_PASSWORD_LEN = 12
 DEFAULT_MAX_DAILY_SEC = 3 * 3600  # default "maximum water per 24 hours" for a new system

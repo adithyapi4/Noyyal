@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.23
+**Backend, firmware and app**, from the review of 1.0.22.
+* **First day of an every-N-days schedule** can now only be today or tomorrow (the server refuses a later date). A phone with a wrong date can no longer save a schedule that looks enabled but waters nothing for months. In the app the **Today** choice is greyed out once the start time has passed, because the first watering would otherwise be N days later.
+* **The app's refresh loop could freeze for good** if the server stopped answering half way through a reply: the time limit now covers the whole answer, not just the first part.
+* **The daily water budget survives a crash or reset** (firmware). The runs of the last 24 hours are kept in the ESP8266's RTC memory, which survives crashes, watchdog resets, the reset button and update reboots (not a power cut). If the valve was open when the board reset, that whole planned run is counted. Time spent down counts as zero, so the budget is never more generous. This stops a crash or brownout loop (with catch-up on) from watering a full budget again on every boot.
+* **Admin and other screens** no longer hang or crash on an unexpected answer: they catch every error, like the home and system screens already did. **Android Back** no longer closes the new-system password dialog (the password is shown only once).
+* Firmware prints a **warning** if the broker key's curve is not P-256 (it does not refuse: the field was not verified on core 3.1.2). Re-test the key repair whenever the ESP8266 core is updated.
+* Docs: README now says that after a power cut the internet is needed before schedules start; docs/05 no longer says the update password shows in `ps`.
+* Tests: the API tests reset the refresh limiter, which made one test fail only in a full run.
+
 ## 1.0.22
 **Backend, firmware and app.** Repeat options for schedules, and a 3 minute manual run.
 * **Repeat options.** A schedule can now repeat "Every day", "Every other day", "Every 3 days", 4, 5, 6, 7, 10 or 14 days (the server accepts 2 to 30), or keep using the weekdays you pick. An every-N-days schedule counts from a first day you choose (today or tomorrow, shown with its date); editing it later keeps counting from the same first day unless you choose again. The first day is a local date in the system's timezone, so the controller needs nothing but its own clock.

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.43
+**Backend only** (from the review of 1.0.42). No app change, and no firmware change (only its version number).
+* **A repeated or mismatched ack is ignored.** An ack was matched by command id only, so someone holding one controller's MQTT password could repeat an ack for a command still in the recent-commands list and trigger a database write and a notification each time. Now only the first answer counts and it must name the command that was sent.
+* **A detected token reuse also removes that user's push registrations**, so a copied sign-in token no longer leaves notifications flowing to a phone that has been signed out. The user's phones register again the next time the app is opened.
+* **Docs: no password on a command line.** The `curl` examples in docs/01, docs/04 and docs/08 now read the password with `read -rs` and send it on stdin, so it is not visible in `ps`.
+* Recorded as known limits in docs/03: the trusted `X-Forwarded-For` from the local proxy; no timezone field in the app; the push registration after a 90-day forced sign-out.
+* Looked at and left alone: ESP8266 core 3.0.0 or later has a 64-bit `time_t` (as far as I know), so the `uint32_t` time casts run to 2106; check the core version in the Boards Manager.
+
 ## 1.0.42
 **Backend only** (from the review of 1.0.41). No app change, and no firmware change (only its version number).
 * **A forged firmware string can no longer flood the activity log.** Every change of a controller's reported firmware wrote a log line, and those lines are among the last to be trimmed, so thousands of forged reports could push real watering and settings history out. Now at most one "firmware changed" line an hour per system is written. Whoever needs this must hold one controller's MQTT password (LAN side).

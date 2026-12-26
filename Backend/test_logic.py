@@ -1798,5 +1798,31 @@ class Round29Tests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
 
 
+class Round30Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_only_the_first_matching_ack_counts(self):
+        src = self._read("app.py")
+        self.assertIn('if entry["ok"] is not None or ack["cmd"] != entry["action"]:', src)
+        self.assertLess(src.index('if entry["ok"] is not None or ack["cmd"]'), src.index("entry.update(ok=ack"))
+
+    def test_token_reuse_removes_the_users_push_tokens(self):
+        src = self._read("app.py")
+        block = src.split("db.drop_family(con, row[\"family\"])")[1].split("reused = ")[0]
+        self.assertIn('db.remove_all_push_tokens(con, row["user_id"])', block)
+
+    def test_docs_do_not_put_passwords_on_a_command_line(self):
+        for name in ("01-Initial-Deployment.md", "04-API.md", "08-Test-Checklist.md"):
+            text = self._read("..", "docs", name)
+            self.assertNotIn('"password":"<password>"}\'', text, name)
+            self.assertIn("read -rsp", text, name)
+
+
 if __name__ == "__main__":
     unittest.main()

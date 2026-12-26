@@ -167,7 +167,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.42","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.43","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```
@@ -194,7 +194,8 @@ Test **from a phone on mobile data** (Wi-Fi off):
 * The address check needs a sign-in (create your admin user first, step 5). Get a token and ask:
   ```bash
   BASE=https://<server>.<tailnet>.ts.net:8443
-  TOKEN=$(curl -s $BASE/api/login -H 'content-type: application/json' -d '{"username":"<admin>","password":"<password>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+  read -rsp 'Admin password: ' PW; echo
+  TOKEN=$(printf '{"username":"<admin>","password":"%s"}' "$PW" | curl -s $BASE/api/login -H 'content-type: application/json' -d @- | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])'); unset PW
   curl -s $BASE/api/ip -H "authorization: Bearer $TOKEN"        # your phone's address and "ip_rules_active":true
   ```
   Then repeat the last call with `-H 'X-Forwarded-For: 1.2.3.4'` added: it must still show YOUR address, not 1.2.3.4 (if it shows 1.2.3.4, the proxy passes a client-supplied header through and address blocking could be dodged: stop, and fix the proxy setup before going on).

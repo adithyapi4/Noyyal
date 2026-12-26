@@ -325,6 +325,19 @@ class ApiTests(unittest.TestCase):
             acts = [r["action"] for r in con.execute("SELECT action FROM audit")]
         self.assertIn("token_reuse", acts)
 
+    def test_token_reuse_also_removes_the_users_push_tokens(self):
+        h, mine = self.auth("alice")
+        self.c.post("/api/push-token", headers=h, json={"token": "t" * 30})
+        rt = mine["refresh_token"]
+        newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": newer}).status_code, 200)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 1)
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(rt),))
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 0)
+
     def test_a_lost_answer_retried_hours_later_is_not_theft(self):
         _, mine = self.auth("alice")
         rt = mine["refresh_token"]

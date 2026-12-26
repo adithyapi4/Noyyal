@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.42","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.43","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -193,6 +193,26 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.42 to 1.0.43:** **backend only.** No app rebuild and no flash (they only carry the new version number).
+1. Copy the files (on your PC):
+   ```bash
+   scp Backend/app.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ```
+2. On the server:
+   ```bash
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK`; the health check should show `"version":"1.0.43"`. If a test fails, keep the traceback and leave the service stopped.
+
+**Known limits (documented, not changed):**
+* The service trusts `X-Forwarded-For` from `127.0.0.1` (the Funnel proxy). A program running on the server itself that can reach `127.0.0.1:8765` could claim any client address and so sidestep the per-address block. It still faces the per-name counter, the slow password check and the 12-character minimum. Moving the backend to a Unix socket needs a Tailscale version whose `serve`/`funnel` accepts a `unix:` target; check with `tailscale funnel --help`.
+* The app cannot change a system's timezone (it stays at +5:30, the default). The API supports `tz_min` for anyone who needs another one.
+* A forced sign-out (the 90-day limit) does not remove the phone's push registration; only Sign out, a password change, a reset or a detected token reuse do. Push tokens belong to the user, not to a session.
+
 **Updating from 1.0.41 to 1.0.42:** **backend only.** No app rebuild and no flash (the app and firmware only carry the new version number).
 1. Copy the files (on your PC):
    ```bash

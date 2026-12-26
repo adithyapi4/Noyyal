@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.42"
+VERSION = "1.0.43"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -366,6 +366,10 @@ class Bridge:
                 entry = self.commands.get(dev, {}).get(ack["id"]) if ack else None
                 if entry is None:
                     return                     # unknown or malformed: ignore
+                # Only the first answer counts, and it must name the command that was sent: a repeated or
+                # mismatched ack (someone holding this controller's password) must cause no more work.
+                if entry["ok"] is not None or ack["cmd"] != entry["action"]:
+                    return
                 entry.update(ok=ack["ok"], reason=ack["reason"], acked_at=now)
             elif not payload:
                 self.states.pop(dev, None)
@@ -1049,6 +1053,9 @@ def refresh(body: RefreshIn, request: Request):
             # copy was taken, or this phone is replaying an old one: end this chain. The thief and the phone
             # both lose it (the owner just signs in again); other phones' chains are not touched.
             db.drop_family(con, row["family"])
+            # A copied token is a security event: stop this user's notifications too (their phones register
+            # again the next time the app is opened).
+            db.remove_all_push_tokens(con, row["user_id"])
             who = con.execute("SELECT username FROM users WHERE id=?", (row["user_id"],)).fetchone()
             reused = who["username"] if who else "?"
         else:

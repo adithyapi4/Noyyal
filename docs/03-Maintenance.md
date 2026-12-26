@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.20","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.21","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,8 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.20 to 1.0.21:** firmware only gets the optional `RELAY_FLOAT_OFF` setting (docs/06); the backend only changes its version number. Flash it only if your relay module needs it.
+
 **Updating from 1.0.19 to 1.0.20:** **firmware** (flash over USB, or network update) fixes "TLS error 27" on ESP8266 core 3.1.2; the backend is unchanged except for its version number (copying `app.py` is optional: it only changes the number shown by `/api/health`). No broker change is needed: **if you added the `OPENSSL_CONF` override and `openssl-p256.cnf` while troubleshooting, remove them** (`sudo rm /etc/systemd/system/mosquitto.service.d/override.conf /etc/mosquitto/openssl-p256.cnf && sudo systemctl daemon-reload && sudo systemctl restart mosquitto`); the broker works with its normal settings.
 **Updating from 1.0.18 to 1.0.19:** backend (`app.py`, `logic.py`) **and firmware** (not flashed yet? then just flash this one). Server: copy `app.py` and `logic.py` to `/opt/garden-backend/` and restart. Controllers: the firmware changes (commands must expire within 120 s; a config with version 0 can no longer lower the stored version; two fields `heap` and `maxBlock` in the status message; and the safety ceilings are now **2 hours per run and 6 hours per day**, in the firmware and in the server together). A controller already flashed with 1.0.18 keeps working, but still has the old ceilings until it is flashed over USB or by network update (docs/05); the server will refuse settings above the new ceilings in the meantime. If a system already has a larger maximum water time or daily limit, lower it in the app before updating.
 **Updating from 1.0.17 to 1.0.18:** backend only (only `app.py` and `manage.py` change; the app and firmware have only the version number). Copy `app.py` and `manage.py` to `/opt/garden-backend/` and restart the backend. Everyone's access token from before the restart stops working once (the new tokens carry a session id), so each phone refreshes silently and carries on; nothing to do by hand. **Before deleting a system, make sure its controller is online** (or unplug it first and erase its flash when you re-flash it), because an offline controller never receives the wipe and keeps its stored schedules.

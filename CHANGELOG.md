@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.21
+**Firmware** (`garden_valve.ino`); the backend only has a new version number. Found while wiring the first relay.
+* **New option `RELAY_FLOAT_OFF`** for an active-low relay module that cannot be switched fully off from the ESP's 3.3 V (green LED stays lit or dim, the relay stays in or chatters although the controller says "closed"). With `#define RELAY_FLOAT_OFF 1` (and `RELAY_ON_LEVEL = LOW`) "off" releases the pin, so the module's own pull-up to 5 V holds the relay off, and "on" pulls it low. The default is 0: behaviour is unchanged.
+* The relay is set through one place (`relayOff()`/`relayWrite()`), also at start-up.
+* Reminder in docs/06: a relay module's polarity must be checked on the bench (idle: LED off and NO-COM open), and no pulldown resistor on an active-low input.
+
 ## 1.0.20
 **Firmware** (`garden_valve.ino`); the backend only has a new version number. Found on the first real controller.
 * **Fixed: "TLS error 27 (invalid signature)", the controller never connected.** With ESP8266 Arduino core 3.1.2, `BearSSL::PublicKey` hands an EC key to the TLS code as a 64-byte point **without its leading `04` marker**. That point is invalid, so every handshake failed after 70 ms although the key in `server_key.h` was exactly right (the broker, its key and the signature were all fine: a handshake without pinning worked, and so did one with the `04` put back). The firmware now puts the marker back, and refuses to connect if the key is still not a usable P-256 point. If a later core returns a correct point, nothing changes. Found with a diagnostic sketch; the repair was verified on the controller (connect in about 1.1 s).

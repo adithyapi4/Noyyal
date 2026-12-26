@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.20"
+#define FW_VERSION "1.0.21"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -60,6 +60,10 @@
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
+// 1 = for an ACTIVE-LOW module that will not switch fully off from 3.3 V (green LED stays lit or dim, relay stays in):
+//     "off" leaves the pin floating, so the module's own pull-up holds the relay off. Use with RELAY_ON_LEVEL = LOW.
+// 0 = normal push-pull drive (the default).
+#define RELAY_FLOAT_OFF 0
 
 const uint32_t DEFAULT_MAX_RUN_SEC = 900;    // MAX WATER TIME used until the server sends one (15 min)
 const uint32_t MIN_MAX_RUN_SEC     = 10;     // config values below this are rejected
@@ -138,8 +142,21 @@ const char*  lastReason = "boot";
 // ------------------------------------------------------------
 // Relay / valve
 // ------------------------------------------------------------
+void relayOff() {
+#if RELAY_FLOAT_OFF
+  pinMode(RELAY_PIN, INPUT);
+#else
+  digitalWrite(RELAY_PIN, !RELAY_ON_LEVEL);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, !RELAY_ON_LEVEL);
+#endif
+}
+
 void relayWrite(bool on) {
-  digitalWrite(RELAY_PIN, on ? RELAY_ON_LEVEL : !RELAY_ON_LEVEL);
+  if (!on) { relayOff(); return; }
+  digitalWrite(RELAY_PIN, RELAY_ON_LEVEL);
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, RELAY_ON_LEVEL);
 }
 
 bool timeOk() { return time(nullptr) > 1700000000; }
@@ -686,9 +703,7 @@ void setupOta() {
 // ------------------------------------------------------------
 void setup() {
   // Valve must be closed from the very first moment
-  digitalWrite(RELAY_PIN, !RELAY_ON_LEVEL);
-  pinMode(RELAY_PIN, OUTPUT);
-  digitalWrite(RELAY_PIN, !RELAY_ON_LEVEL);
+  relayOff();
 
   Serial.begin(115200);
   Serial.println();

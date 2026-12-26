@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.18
+**Backend only** (`app.py`, `manage.py`); app and firmware unchanged apart from the version number.
+* **Access tokens now end with their session.** An access token carries the id of its phone's token chain, and the server checks that the chain still exists. Signing out, reuse detection, deleting a user or the 90-day limit stop the access token immediately, instead of leaving it valid for up to 30 more minutes. After the update every phone refreshes once, silently.
+* **A burst of Stops no longer floods the activity log.** The Stop limit is 60 a minute (it was 300), and a burst of Stops is written to the log once per 5 seconds per system. The commands themselves are always sent. (Otherwise a looping client could push real watering history out of the log's size limit.)
+* A refresh for a user who was deleted a moment ago answers 401 instead of 500. Removed an unused import from `manage.py`.
+* Docs: capacitors and supply notes for the LM2596 (docs/06), "delete a system only while its controller is online" (docs/03).
+* Looked at and left alone: deleted offline controllers keep their schedules (the app warns; bounded by the daily limit), the sudo helper versus full sandboxing (architecture; no known weakness), the firmware catch-up edge case for schedules shorter than ~70 s, `SETUP_AP_PASSWORD` in the sketch, `Cache-Control` headers.
+
 ## 1.0.17
 Small fixes from the sixteenth review. **Backend only** (`app.py`, `logic.py`); app and firmware unchanged apart from the version number. None of this was urgent.
 * **Two refreshes with the same token at the same moment** no longer sign the phone out: the loser of the race now notices the token was rotated just now and carries on (the 30-second grace period was meant for exactly this). Test: two threads, six trials (it fails without the fix).

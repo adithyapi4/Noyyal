@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.17)
+# 4. API reference (Noyyal 1.0.18)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -7,7 +7,7 @@ All bodies are JSON (`Content-Type: application/json`). Interactive docs are **o
 ## Conventions
 
 **Sign in** with `POST /api/login`, then send `Authorization: Bearer <access_token>` on every other call.
-The access token lasts 30 minutes; the refresh token lasts 30 days from its last use, but a phone has to sign in with the password again at least every 90 days. A refresh token is used once (each refresh returns a new pair; a used token still works for 30 seconds, see below). Using a used-up token again after those 30 seconds ends that phone's whole chain of tokens and writes a `token_reuse` line to the activity log. The access token carries a counter that changes whenever the user's password is changed or reset, so **all older access tokens stop working at once**.
+The access token lasts 30 minutes; an access token lasts 30 minutes, but it also stops working at once when its phone is signed out, its session is ended by reuse detection, the user is deleted or the 90 days run out (it carries the id of its token chain); the refresh token lasts 30 days from its last use, but a phone has to sign in with the password again at least every 90 days. A refresh token is used once (each refresh returns a new pair; a used token still works for 30 seconds, see below). Using a used-up token again after those 30 seconds ends that phone's whole chain of tokens and writes a `token_reuse` line to the activity log. The access token carries a counter that changes whenever the user's password is changed or reset, so **all older access tokens stop working at once**.
 
 **Errors** come back as `{"detail": "<message safe to show>"}` with these codes:
 
@@ -19,7 +19,7 @@ The access token lasts 30 minutes; the refresh token lasts 30 days from its last
 | 409 | Conflict: controller offline, or already watering; username taken |
 | 422 | Invalid value; the message says which (for field errors `detail` can be a list) |
 | 413 | Request body larger than 32 KB |
-| 429 | A user sent more than 30 Start/settings requests in a minute (**Stop is not part of that budget**: it has its own limit of 300 a minute, so it is never refused in practice); or: account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries, or the global sign-in brake is on (`POST /api/login` only: "Sign-in is limited for a few minutes", sent at once to addresses that have not signed in during the last 30 days) |
+| 429 | A user sent more than 30 Start/settings requests in a minute (**Stop is not part of that budget**: it has its own limit of 60 a minute, so it is never refused in practice; a burst of Stops is written to the activity log once per 5 seconds per system); or: account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries, or the global sign-in brake is on (`POST /api/login` only: "Sign-in is limited for a few minutes", sent at once to addresses that have not signed in during the last 30 days) |
 | 503 | The internal message service is unavailable, or the server is busy checking other passwords: try again |
 
 **Roles.** *Admin*: sees every system, adds/deletes systems, manages users, sets maximum water time/name/timezone/catch-up,
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.17", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.18", "time_ok": true, "reported_at": 1790000000.5
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -123,7 +123,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin (`limit` 1 to 500; `before` 0 or more; other values: 422) | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.17","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.18","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

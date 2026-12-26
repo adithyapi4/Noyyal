@@ -53,7 +53,8 @@ class ApiTests(unittest.TestCase):
         appmod.throttle = logic.LoginThrottle()
         appmod.pw_throttle = logic.LoginThrottle()
         appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
-        appmod.stop_limiter = logic.RateLimiter(max_events=300, window_sec=60, max_keys=500)
+        appmod.stop_limiter = logic.RateLimiter(max_events=60, window_sec=60, max_keys=500)
+        appmod._stop_audited.clear()
         appmod.broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
         appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)
         appmod.ip_fails = logic.FailCounter(max_fails=appmod.IP_FAIL_MAX, window_sec=24 * 3600)
@@ -232,6 +233,29 @@ class ApiTests(unittest.TestCase):
         other = self.login("alice").json()
         self.assertEqual(self.c.post("/api/logout", json={"refresh_token": mine["refresh_token"]}).status_code, 204)
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": other["refresh_token"]}).status_code, 200)
+
+    def test_access_token_ends_with_logout_and_with_reuse_detection(self):
+        h, tokens = self.auth("alice")
+        self.assertEqual(self.c.get("/api/me", headers=h).status_code, 200)
+        self.c.post("/api/logout", json={"refresh_token": tokens["refresh_token"]})
+        self.assertEqual(self.c.get("/api/me", headers=h).status_code, 401)        # not 30 minutes later
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
+        self.c.post("/api/refresh", json={"refresh_token": rt})                      # the replay
+        self.assertEqual(self.c.get("/api/me", headers={"Authorization": "Bearer " + newer["access_token"]}).status_code, 401)
+
+    def test_a_burst_of_stops_is_one_log_line(self):
+        dev, h = self.make_system()
+        with db.connect() as con:
+            before = con.execute("SELECT COUNT(*) FROM audit WHERE action='valve_command'").fetchone()[0]
+        for _ in range(8):
+            self.assertEqual(self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"}).status_code, 200)
+        with db.connect() as con:
+            after = con.execute("SELECT COUNT(*) FROM audit WHERE action='valve_command'").fetchone()[0]
+        self.assertEqual(after - before, 1)
 
     def test_refresh_tokens_are_capped_per_user(self):
         for _ in range(db.MAX_REFRESH_TOKENS_PER_USER + 3):

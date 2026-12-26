@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.17"
+VERSION = "1.0.18"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -58,7 +58,8 @@ pw_throttle = logic.LoginThrottle()     # "change my password", per username
 user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
 # Stop is never held back by the budget above (a looping client must not be able to make the owner's Stop
 # button fail). It has its own, much larger allowance, only so that nobody can flood the broker with it.
-stop_limiter = logic.RateLimiter(max_events=300, window_sec=60, max_keys=500)
+stop_limiter = logic.RateLimiter(max_events=60, window_sec=60, max_keys=500)
+_stop_audited = {}      # system id -> when its last Stop was written to the activity log
 
 
 # Admin actions that restart or reload the broker (a restart drops every controller for a few seconds).
@@ -788,7 +789,7 @@ def issue_tokens(con, user_id, family=None, session_start=None):
     session_start = session_start or now
     tv = con.execute("SELECT token_ver FROM users WHERE id=?", (user_id,)).fetchone()["token_ver"]
     access = jwt.encode({"sub": str(user_id), "iat": now, "exp": now + ACCESS_TTL,
-                         "typ": "access", "tv": tv}, JWT_SECRET, algorithm="HS256")
+                         "typ": "access", "tv": tv, "fam": family}, JWT_SECRET, algorithm="HS256")
     refresh = secrets.token_urlsafe(32)
     con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, session_start) "
                 "VALUES (?,?,?,?,?)",
@@ -810,11 +811,20 @@ def current_user(authorization: str = Header(default="")):
         raise HTTPException(401, "Session expired")
     if claims.get("typ") != "access":
         raise HTTPException(401, "Session expired")
+    fam = claims.get("fam")
+    if not isinstance(fam, str) or not fam:
+        raise HTTPException(401, "Session expired")
     with db.connect() as con:
         row = con.execute("SELECT id, username, is_admin, token_ver FROM users WHERE id=?",
                           (user_id,)).fetchone()
+        # The access token belongs to one phone's chain of refresh tokens. Signing out, a replayed token
+        # (reuse detection), a deleted user or the end of the 90 days all remove or expire that chain, and
+        # the access token stops working with it at once instead of living on for its last 30 minutes.
+        alive = row and con.execute(
+            "SELECT 1 FROM refresh_tokens WHERE family=? AND user_id=? AND expires_at>=? LIMIT 1",
+            (fam, user_id, int(time.time()))).fetchone()
     # "tv" changes whenever the password is changed or reset, which ends every older access token at once.
-    if not row or claims.get("tv") != row["token_ver"]:
+    if not row or claims.get("tv") != row["token_ver"] or not alive:
         raise HTTPException(401, "Session expired")
     return {"id": row["id"], "username": row["username"], "is_admin": bool(row["is_admin"])}
 
@@ -951,8 +961,11 @@ def refresh(body: RefreshIn, request: Request):
                                     (token_hash,)).fetchone()
                 if not again or not again["rotated_at"] or now - again["rotated_at"] > REFRESH_GRACE_SEC:
                     raise HTTPException(401, "Session expired")
-            tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
-                                  row["session_start"] or int(now))
+            try:
+                tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
+                                      row["session_start"] or int(now))
+            except (TypeError, sqlite3.IntegrityError):      # the user was deleted a moment ago
+                raise HTTPException(401, "Session expired")
     if reused is not None:      # (the deletion above is committed by leaving the block normally)
         audit(reused, "token_reuse")
         raise HTTPException(401, "Session expired")
@@ -1140,8 +1153,15 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
     payload["id"] = cid
     payload["exp"] = int(time.time()) + logic.CMD_TTL_SEC
     bridge.register_command(dev_id, cid, body.action, user["username"], duration)
-    audit(user["username"], "valve_command", dev_id, command_id=cid,
-          op=body.action, duration=duration)
+    # A Stop is always sent, but a burst of them is one line in the log: otherwise a looping client could push
+    # real watering history out of the log's size limit.
+    if body.action == "on" or time.monotonic() - _stop_audited.get(dev_id, -10) >= 5:
+        if body.action != "on":
+            if len(_stop_audited) > 2000:
+                _stop_audited.clear()
+            _stop_audited[dev_id] = time.monotonic()
+        audit(user["username"], "valve_command", dev_id, command_id=cid,
+              op=body.action, duration=duration)
     if not bridge.send_command(dev_id, payload):
         bridge.drop_command(dev_id, cid)
         _audit_ack(dev_id, {"id": cid, "ok": False, "reason": "not_sent"})

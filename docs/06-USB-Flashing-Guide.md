@@ -40,6 +40,8 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 * `RELAY_PIN` and `RELAY_ON_LEVEL`: the pin driving your relay and whether it switches on with HIGH or LOW. **Test with the valve disconnected first.**
 
+**Power supply (LM2596 buck converter).** A relay switching on pulls the 5 V rail down for a moment, and a weak supply can then reset the controller (which forgets its daily-water record). Set the converter to 5.0 V with a multimeter before connecting the board, use one rated for 2 A or more, and add capacitors: a **470–1000 µF, 10 V or 16 V, low-ESR electrolytic** across 5 V and GND right at the D1 mini (long leg to 5 V; mind the stripe), a **100 nF ceramic** next to it, and a **470–1000 µF, 25 V** electrolytic across the converter's 12 V input. Keep the wires between the converter and the board short and thick. If the controller ever restarts when the valve opens, power it from its own small 5 V USB charger instead.
+
 **Relay at power-up.** While the controller boots, its output pins can float for a moment. With an **active-low** relay board (it switches on with LOW) the valve can click open briefly at every power-up; the firmware closes it as soon as it runs, but a valve should not depend on that. Prefer an **active-high** relay module, or add a pull-up resistor (about 10 kΩ from the relay input to the board's supply) so the input rests at the "off" level, and keep the hardware cutoff described in the README. Test with the valve disconnected: power the controller up and down several times and listen to the relay.
 * `DEFAULT_MAX_RUN_SEC`: maximum water time used until the server sends one (default 900 s). The admin changes the real one in the app.
 * `WIFI_CONNECT_TIMEOUT_SEC`: how long (default 240 s) a controller keeps trying your home Wi-Fi at power-on before it shows its setup network.
@@ -48,7 +50,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
   The sketch will not compile while it is empty. Use a long random value (for example `openssl rand -hex 8`) and keep it with your notes: you need it whenever you
   open the setup page. All controllers can share it.
 * `DEFAULT_MAX_DAILY_SEC`: the daily water limit the controller uses until the server sends one (default 3 hours). The admin changes the real one in the app.
-* `FW_VERSION`: shown in the app. Currently `"1.0.17"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.18"`.
 
 ## 4. Board settings (Tools menu)
 
@@ -63,7 +65,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.17`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.18`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

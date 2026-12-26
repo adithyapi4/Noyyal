@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.17","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.18","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.17 to 1.0.18:** backend only (only `app.py` and `manage.py` change; the app and firmware have only the version number). Copy `app.py` and `manage.py` to `/opt/garden-backend/` and restart the backend. Everyone's access token from before the restart stops working once (the new tokens carry a session id), so each phone refreshes silently and carries on; nothing to do by hand. **Before deleting a system, make sure its controller is online** (or unplug it first and erase its flash when you re-flash it), because an offline controller never receives the wipe and keeps its stored schedules.
 **Updating from 1.0.16 to 1.0.17:** backend only (`app.py` and `logic.py`; the app and firmware are unchanged apart from the version number, so there is nothing to rebuild or re-flash). Copy the two files into `/opt/garden-backend/` and restart the backend (steps in the release notes below); no database, broker, sudoers or service-file change.
 **Updating from 1.0.15 to 1.0.16:** only `deploy/garden-backend.service` changes (hardening lines removed that made `sudo` fail): copy it to `/etc/systemd/system/`, `sudo systemctl daemon-reload && sudo systemctl restart garden-backend`, and check `NoNewPrivs: 0` as above. If you already removed those lines by hand you have nothing to do.
 **Updating from 1.0.14 to 1.0.15:** backend and app change (firmware: version number only). Nothing to do by hand: no database, broker or sudoers change.

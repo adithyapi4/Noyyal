@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.15
+Fifteenth round of review fixes: **backend, app and docs** (firmware: version number only, re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
+* **Stop can no longer be refused by the request budget.** Start and settings requests share a budget of 30 a minute per user; Stop used to share it, so a looping client or a stolen token could make the owner's Stop fail with 429 while the valve was open. Stop now has its own limit of 300 a minute (only to protect the broker). Test: 35 Starts, then a Stop that still gets 200.
+* **A new password must differ from the current one** (422).
+* **The settings dialog sends only what you changed.** It showed the daily limit rounded to two decimals of hours and sent all four fields back, so 4799 s became 4788 s just by renaming the system. Saving with nothing changed now sends nothing.
+* **The app always says something when it fails:** an answer that is not JSON (a captive Wi-Fi page, a wrong address that answers 200) gives "The answer could not be read. Check the server address."; sign-in and the Start/Stop/save actions also catch unexpected errors instead of leaving a spinner with no message.
+* **Docs:** the `X-Forwarded-For` check is now also in docs/01 step 6, and docs/08 has tests for the above and for the OTA window closing.
+* Not changed: the OTA window password. The ESP8266 core's `setPassword()` may ignore a call made while a handshake is open, which would leave the old one-time password in place after the window closes. I cannot check the core here, so docs/08 has a test; if it fails, opening and closing the OTA listener (`begin`/`end`) is the fix (needs your core version).
+
 ## 1.0.14
 Fourteenth round of review fixes: **backend, app and docs** (firmware: version number only, re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
 * **Stolen refresh tokens are noticed.** Every password sign-in starts a chain of refresh tokens (one per phone). A used-up token is kept for 3 days; presenting one again after its 30-second grace period ends that phone's whole chain and writes a `token_reuse` line to the activity log. Whoever refreshed first (the owner or a thief) is signed out, and the owner signs in again; other phones are not touched. A thief who refreshes within the 30-second window of the owner is not caught (that is what the grace period costs). Tests: replay, other phone unaffected, logout ends the chain, upgrade of an old database.

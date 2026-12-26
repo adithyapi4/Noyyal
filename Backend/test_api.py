@@ -53,6 +53,7 @@ class ApiTests(unittest.TestCase):
         appmod.throttle = logic.LoginThrottle()
         appmod.pw_throttle = logic.LoginThrottle()
         appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
+        appmod.stop_limiter = logic.RateLimiter(max_events=300, window_sec=60, max_keys=500)
         appmod.broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
         appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)
         appmod.ip_fails = logic.FailCounter(max_fails=appmod.IP_FAIL_MAX, window_sec=24 * 3600)
@@ -262,6 +263,21 @@ class ApiTests(unittest.TestCase):
         codes = [self.c.post("/api/push-token", headers=h, json={"token": "q" * 30}).status_code for _ in range(35)]
         self.assertEqual(codes[:30], [204] * 30)
         self.assertIn(429, codes[30:])
+
+    def test_stop_is_never_refused_by_the_request_budget(self):
+        dev, h = self.make_system()
+        for _ in range(40):                 # burn the Start/settings budget
+            self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "on", "duration_sec": 60})
+        r = self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "on", "duration_sec": 60})
+        self.assertEqual(r.status_code, 429)
+        r = self.c.post(f"/api/devices/{dev}/valve", headers=h, json={"action": "off"})
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def test_new_password_must_differ_from_the_old_one(self):
+        h, _ = self.auth("alice")
+        r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": PW})
+        self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual(self.login("alice").status_code, 200)       # nothing changed
 
     # ----------------------------------------------------------- systems and settings
     def test_system_names_are_checked(self):

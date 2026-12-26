@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.14)
+# 4. API reference (Noyyal 1.0.15)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -19,7 +19,7 @@ The access token lasts 30 minutes; the refresh token lasts 30 days from its last
 | 409 | Conflict: controller offline, or already watering; username taken |
 | 422 | Invalid value; the message says which (for field errors `detail` can be a list) |
 | 413 | Request body larger than 32 KB |
-| 429 | A user sent more than 30 Start/Stop/settings requests in a minute; or: account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries, or the global sign-in brake is on (`POST /api/login` only: "Sign-in is limited for a few minutes", sent at once to addresses that have not signed in during the last 30 days) |
+| 429 | A user sent more than 30 Start/settings requests in a minute (**Stop is not part of that budget**: it has its own limit of 300 a minute, so it is never refused in practice); or: account temporarily locked after repeated wrong passwords (the same for names that do not exist), or too many wrong "current password" entries, or the global sign-in brake is on (`POST /api/login` only: "Sign-in is limited for a few minutes", sent at once to addresses that have not signed in during the last 30 days) |
 | 503 | The internal message service is unavailable, or the server is busy checking other passwords: try again |
 
 **Roles.** *Admin*: sees every system, adds/deletes systems, manages users, sets maximum water time/name/timezone/catch-up,
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.14", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.15", "time_ok": true, "reported_at": 1790000000.5
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -70,7 +70,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 | `POST /api/refresh` | `{"refresh_token"}` | a new token pair. The old refresh token works for 30 more seconds only (so a lost answer can be retried), then stops, and presenting it again ends that phone's session (and is logged); a user keeps at most 20 current ones; more than 10 refreshes a minute for one user: 429 |
 | `POST /api/logout` | `{"refresh_token","push_token"?}` | 204. With `push_token` the server also stops notifications to that phone |
 | `GET /api/me` | | `{"id","username","is_admin"}` |
-| `POST /api/me/password` | `{"old_password","new_password"}` (min 12 chars, not a common password, not containing the user name: 422 otherwise) | new token pair; other sessions are signed out. A wrong `old_password` gives 403 and counts like a failed sign-in (throttle, address block, activity log) |
+| `POST /api/me/password` | `{"old_password","new_password"}` (min 12 chars, not a common password, not containing the user name, different from the current one: 422 otherwise) | new token pair; other sessions are signed out. A wrong `old_password` gives 403 and counts like a failed sign-in (throttle, address block, activity log) |
 
 ## Systems
 
@@ -123,7 +123,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin (`limit` 1 to 500; `before` 0 or more; other values: 422) | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.14","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.15","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

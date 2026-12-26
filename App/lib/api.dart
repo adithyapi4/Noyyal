@@ -154,14 +154,23 @@ class Api {
 
   dynamic _decode(http.Response res) {
     dynamic json;
+    var unreadable = false;
     if (res.bodyBytes.isNotEmpty) {
       try {
         json = jsonDecode(utf8.decode(res.bodyBytes));
       } catch (_) {
         json = null;
+        unreadable = true;
       }
     }
-    if (res.statusCode >= 200 && res.statusCode < 300) return json;
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      // Every successful answer of this server is JSON (or empty). Anything else (a Wi-Fi sign-in page, a
+      // wrong address that answers 200) is not our server: say so instead of failing on a cast later.
+      if (unreadable) {
+        throw ApiException(0, 'The answer could not be read. Check the server address.');
+      }
+      return json;
+    }
     throw ApiException(res.statusCode, _errorText(json, res.statusCode));
   }
 

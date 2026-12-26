@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.14"
+VERSION = "1.0.15"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -56,6 +56,9 @@ dropped_events = {}                             # system id -> watering events n
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
 # A signed-in user may send at most this many Start/Stop/settings requests per minute.
 user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
+# Stop is never held back by the budget above (a looping client must not be able to make the owner's Stop
+# button fail). It has its own, much larger allowance, only so that nobody can flood the broker with it.
+stop_limiter = logic.RateLimiter(max_events=300, window_sec=60, max_keys=500)
 
 
 # Admin actions that restart or reload the broker (a restart drops every controller for a few seconds).
@@ -1094,7 +1097,10 @@ def delete_device(dev_id: str, user=Depends(require_admin)):
 
 @app.post("/api/devices/{dev_id}/valve")
 def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
-    rate_limit_user(user)
+    if body.action == "on":
+        rate_limit_user(user)
+    elif not stop_limiter.allow(user["id"]):
+        raise HTTPException(429, "Too many requests. Wait a moment and try again")
     row = get_device(user, dev_id)
     if body.action == "on":
         _, online, _ = bridge.snapshot(dev_id)
@@ -1111,7 +1117,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
         payload = {"cmd": "on", "duration": duration}
     else:
         duration = None
-        payload = {"cmd": "off"}          # always allowed, even if it looks offline
+        payload = {"cmd": "off"}          # always allowed: even if it looks offline, and past the Start/settings budget
     # Every command carries an id (the controller echoes it in its answer) and an expiry time
     # (a controller that gets it late ignores it).
     cid = logic.new_command_id()
@@ -1257,6 +1263,8 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         raise HTTPException(403, "Current password is wrong")
     pw_throttle.success(user["username"])
     ip_ok(ipk)
+    if body.new_password == body.old_password:
+        raise HTTPException(422, "The new password must be different from the current one")
     policy(body.new_password, user["username"])
     with db.connect() as con:
         con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",

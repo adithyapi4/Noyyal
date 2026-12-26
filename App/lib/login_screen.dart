@@ -75,6 +75,9 @@ class _LoginScreenState extends State<LoginScreen> {
       // On success the app switches to the home screen by itself.
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      // anything else (the phone's secure storage, an answer of an unexpected shape): still say something
+      if (mounted) setState(() => _error = 'Could not sign in. Check the server address and try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

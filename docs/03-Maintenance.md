@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.14","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.15","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.14 to 1.0.15:** backend and app change (firmware: version number only). Nothing to do by hand: no database, broker or sudoers change.
 **Updating from 1.0.13 to 1.0.14:** backend and app change (firmware: version number only). The database upgrades itself: the refresh-token table gets three columns, and tokens that are signed in now count their 90 days from the upgrade. No broker or sudoers change. `noyyal-admin` now reads `/etc/garden/backend.env` for every command, so run it as before (a `GARDEN_DB` set there is now honoured everywhere).
 **Updating from 1.0.12 to 1.0.13:** backend and app change (firmware: version number only). One manual step: replace the sudoers line (docs/01, step 3d) with the new one that allows only a real system id as argument, then `sudo visudo -c`. Own scripts that call `PUT /api/devices/{id}/config` with `schedules` must now send `base_ver` (the `config.version` they read).
 **Updating from 1.0.11 to 1.0.12:** backend and app change; the controller firmware is unchanged apart from its version number, so flashing it again is optional. Nothing in the database or the broker changes: copy the backend files, restart `garden-backend`, install the new app.

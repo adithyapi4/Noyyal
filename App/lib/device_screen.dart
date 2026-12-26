@@ -95,6 +95,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
       await _refresh();
     } on ApiException catch (e) {
       _snack(e.message);
+    } catch (_) {
+      _snack('Something went wrong. Check the connection and try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -127,6 +129,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
     } on ApiException catch (e) {
       _snack(e.message);
       if (e.status == 409) await _refresh(); // someone else saved first: show their settings
+    } catch (_) {
+      _snack('Something went wrong. Check the connection and try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -252,11 +256,22 @@ class _DeviceScreenState extends State<DeviceScreen> {
       await _refresh();
       return;
     }
+    // Send only what the admin actually changed. The dialog shows rounded values (hours with two decimals),
+    // so resending an untouched field would silently change it (4799 s shows as 1.33 h and would be saved as 4788 s).
+    final newMaxRun = (minutes * 60).round();
+    final newMaxDaily = (hours * 3600).round();
+    final shownMin = fmtMinutes(_d.config.maxRunSec);
+    final shownHrs = fmtHours(_d.config.maxDailySec);
+    final runChanged = maxMin.text.trim().replaceAll(',', '.') != shownMin && newMaxRun != _d.config.maxRunSec;
+    final dailyChanged = maxDayH.text.trim().replaceAll(',', '.') != shownHrs && newMaxDaily != _d.config.maxDailySec;
+    final nameChanged = newName.isNotEmpty && newName != _d.name;
+    final catchChanged = catchUp != _d.config.catchUp;
+    if (!runChanged && !dailyChanged && !nameChanged && !catchChanged) return;
     await _saveConfig(
-      name: newName.isEmpty ? null : newName,
-      maxRunSec: (minutes * 60).round(),
-      maxDailySec: (hours * 3600).round(),
-      catchUp: catchUp,
+      name: nameChanged ? newName : null,
+      maxRunSec: runChanged ? newMaxRun : null,
+      maxDailySec: dailyChanged ? newMaxDaily : null,
+      catchUp: catchChanged ? catchUp : null,
       baseVer: baseVer,
     );
   }

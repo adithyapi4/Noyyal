@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.7"
+#define FW_VERSION "1.0.8"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -702,6 +702,7 @@ void setup() {
 }
 
 void loop() {
+  uptimeSec();   // keeps the 49.7-day rollover counter current even while idle and offline
   // 1. Safety first: close the valve when its time is up (independent of network and clock)
   if (valveOn && budgetLeftSec() == 0) closeValve("daily_limit");
   else if (valveOn && remainingSec() == 0) closeValve("timeout");

@@ -268,6 +268,11 @@ class SenderTests(unittest.TestCase):
         self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(404, "{}")).send("t", "a", "b"), "error")   # e.g. wrong project id
         self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(404, '{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}')).send("t", "a", "b"), "invalid")
         self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(400, '{"error":{"status":"UNREGISTERED"}}')).send("t", "a", "b"), "invalid")
+        # a malformed token is dropped, but any other 400 (maybe our own message) keeps the tokens
+        bad = '{"error":{"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token"}}'
+        self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(400, bad)).send("t", "a", "b"), "invalid")
+        other = '{"error":{"status":"INVALID_ARGUMENT","message":"Invalid JSON payload received"}}'
+        self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(400, other)).send("t", "a", "b"), "error")
         self.assertEqual(push.FcmSender(self.creds, http_post=FakeHttp(500, "oops")).send("t", "a", "b"), "error")
 
         def boom(*a, **k):
@@ -305,3 +310,21 @@ class SenderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleReports(unittest.TestCase):
+    def test_stored_reports_do_not_start_a_finished_timer(self):
+        import time as _t
+        n = push.Notifier(push.FcmSender(""), lambda d: (None, []), lambda t: None)
+        on = {"valve": "on", "remainingSec": 600, "src": "app"}
+        n.feed("g1", on, None)                       # a stored report with no usable time
+        n.feed("g1", on, _t.time() - 3600)           # a stored report from an hour ago
+        self.assertEqual(n.tracker.tick(now=_t.time() + 4000), [])
+        self.assertNotIn("g1", n.tracker._s)         # nothing was even remembered
+
+    def test_live_reports_still_work(self):
+        import time as _t
+        n = push.Notifier(push.FcmSender(""), lambda d: (None, []), lambda t: None)
+        n.feed("g1", {"valve": "off"}, _t.time())
+        n.feed("g1", {"valve": "on", "remainingSec": 60, "src": "app"}, _t.time())
+        self.assertTrue(n.tracker._s["g1"]["on"])

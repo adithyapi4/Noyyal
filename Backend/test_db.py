@@ -274,3 +274,19 @@ class Round7Db(Base):
         with db.connect() as con:
             self.assertEqual(con.execute("SELECT max_run_sec FROM devices").fetchone()[0], 120)
         self.assertEqual(order, ["admin", "user"])
+
+
+class TokenVersion(Base):
+    def test_new_and_migrated_databases_have_token_ver(self):
+        with db.connect() as con:
+            self.assertIn("token_ver", [r["name"] for r in con.execute("PRAGMA table_info(users)")])
+        # an older database without the column is upgraded
+        import sqlite3
+        path = os.path.join(self.tmp.name, "old.db")
+        c = sqlite3.connect(path)
+        c.executescript("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, pw_hash TEXT, is_admin INTEGER DEFAULT 0, created_at INTEGER);"
+                        "CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT, max_run_sec INTEGER, tz_min INTEGER, cfg_ver INTEGER, schedules TEXT, created_at INTEGER);"
+                        "INSERT INTO users VALUES (1,'a','x',0,0);")
+        c.row_factory = sqlite3.Row
+        db.migrate(c)
+        self.assertEqual(c.execute("SELECT token_ver FROM users").fetchone()[0], 0)

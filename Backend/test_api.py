@@ -1,0 +1,270 @@
+"""API tests for app.py (sign-in, sessions, settings, systems). Run on the server, inside the backend's
+virtual environment, after `pip install httpx`:
+
+    cd /opt/garden-backend && venv/bin/python -m unittest -v test_api
+
+They use a temporary database and a stand-in for the message broker, so nothing real is touched.
+The tests skip themselves when FastAPI / httpx / paho are not installed.
+"""
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("GARDEN_JWT_SECRET", "test-secret-test-secret-test-secret-123456")
+os.environ.setdefault("GARDEN_MQTT_PASS", "x")
+
+try:
+    from fastapi.testclient import TestClient
+    import app as appmod
+    HAVE = True
+except Exception as exc:          # not installed here: skip everything
+    HAVE = False
+    SKIP_WHY = str(exc)
+
+import db
+import logic
+
+PW = "correct horse battery"          # a sign-in password for the test users (policy-compliant)
+NEW_PW = "garden-Wat3r-fall-77"
+
+
+def _fake_bridge():
+    b = mock.MagicMock()
+    b.snapshot.return_value = (None, None, None)
+    b.connected.return_value = True
+    b.actor_of.return_value = None
+    b.latest_command.return_value = None
+    return b
+
+
+@unittest.skipUnless(HAVE, "fastapi / httpx / paho-mqtt not installed")
+class ApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pw_hash = logic.hash_password(PW)        # slow on purpose: do it once
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        db.DB_PATH = os.path.join(self.tmp.name, "t.db")
+        db.init()
+        # fresh limits and state for every test
+        appmod.throttle = logic.LoginThrottle()
+        appmod.pw_throttle = logic.LoginThrottle()
+        appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
+        appmod.broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
+        appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)
+        appmod.ip_fails = logic.FailCounter(max_fails=appmod.IP_FAIL_MAX, window_sec=24 * 3600)
+        appmod.unknown_name_log = logic.SampledLog(limit=20, window_sec=3600)
+        appmod.flood = logic.FloodGuard(max_fails=appmod.LOGIN_FLOOD_MAX,
+                                        window_sec=appmod.LOGIN_FLOOD_MINUTES * 60,
+                                        hold_sec=appmod.LOGIN_FLOOD_MINUTES * 60)
+        appmod.dropped_events.clear()
+        self.patches = [
+            mock.patch.object(appmod, "bridge", _fake_bridge()),
+            mock.patch.object(appmod, "broker_user", mock.MagicMock()),
+            mock.patch.object(appmod.time, "sleep", lambda s: None),
+        ]
+        for p in self.patches:
+            p.start()
+        with db.connect() as con:
+            for name, admin in (("admin", 1), ("alice", 0), ("bob", 0)):
+                con.execute("INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES (?,?,?,0)",
+                            (name, self.pw_hash, admin))
+        self.c = TestClient(appmod.app, client=("198.51.100.7", 50000))     # a normal outside address
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    # ----------------------------------------------------------- helpers
+    def login(self, name="admin", pw=PW, client=None):
+        return (client or self.c).post("/api/login", json={"username": name, "password": pw})
+
+    def auth(self, name="admin"):
+        r = self.login(name)
+        self.assertEqual(r.status_code, 200, r.text)
+        return {"Authorization": "Bearer " + r.json()["access_token"]}, r.json()
+
+    def make_system(self, name="Lawn"):
+        h, _ = self.auth("admin")
+        r = self.c.post("/api/devices", json={"name": name}, headers=h)
+        self.assertEqual(r.status_code, 201, r.text)
+        return r.json()["id"], h
+
+    def audit_texts(self):
+        with db.connect() as con:
+            return [logic.audit_line(r, 9e9)["text"] for r in db.audit_list(con, limit=500)]
+
+    # ----------------------------------------------------------- sign-in
+    def test_login_good_and_bad(self):
+        self.assertEqual(self.login("admin").status_code, 200)
+        r = self.login("admin", "wrong password!!")
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(self.login("nobody", PW).status_code, 401)          # same answer for an unknown name
+
+    def test_odd_user_names_are_logged_safely(self):
+        self.login("a\x1b[31mevil\nname", "x")
+        for text in self.audit_texts():
+            self.assertNotIn("\x1b", text)
+            self.assertNotIn("\n", text)
+        self.assertTrue(any("invalid-name" in t for t in self.audit_texts()))
+
+    def test_a_stranger_cannot_lock_the_owner_out(self):
+        attacker = TestClient(appmod.app, client=("203.0.113.9", 50000))
+        codes = [self.login("admin", "wrong password!!", client=attacker).status_code for _ in range(7)]
+        self.assertTrue(any(c in (403, 429) for c in codes[5:]), codes)   # the attacker's address is stopped
+        self.assertEqual(self.login("admin").status_code, 200)  # the owner, from another address, is fine
+
+    def test_old_access_token_dies_after_password_change(self):
+        h, tokens = self.auth("alice")
+        self.assertEqual(self.c.get("/api/me", headers=h).status_code, 200)
+        r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": NEW_PW})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.c.get("/api/me", headers=h).status_code, 401)             # the old token is dead at once
+        new_h = {"Authorization": "Bearer " + r.json()["access_token"]}
+        self.assertEqual(self.c.get("/api/me", headers=new_h).status_code, 200)         # this device stays in
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code, 401)
+
+    def test_weak_new_passwords_are_refused(self):
+        h, _ = self.auth("alice")
+        for bad in ("short", "password1234", "aliceisthebest1", "aaaaaaaaaaaaaaa"):
+            r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": bad})
+            self.assertEqual(r.status_code, 422, bad)
+        ha, _ = self.auth("admin")
+        r = self.c.post("/api/users", headers=ha, json={"username": "carol", "password": "carolcarol1234"})
+        self.assertEqual(r.status_code, 422)
+        r = self.c.post("/api/users", headers=ha, json={"username": "carol", "password": NEW_PW})
+        self.assertEqual(r.status_code, 201, r.text)
+
+    def test_admin_reset_ends_everything(self):
+        _, tokens = self.auth("alice")
+        h_alice = {"Authorization": "Bearer " + tokens["access_token"]}
+        tok = "t" * 30
+        self.assertEqual(self.c.post("/api/push-token", headers=h_alice, json={"token": tok}).status_code, 204)
+        ha, _ = self.auth("admin")
+        uid = [u["id"] for u in self.c.get("/api/users", headers=ha).json() if u["username"] == "alice"][0]
+        self.assertEqual(self.c.put(f"/api/users/{uid}/password", headers=ha, json={"new_password": NEW_PW}).status_code, 204)
+        self.assertEqual(self.c.get("/api/me", headers=h_alice).status_code, 401)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code, 401)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 0)
+
+    # ----------------------------------------------------------- sessions
+    def test_refresh_token_has_a_short_grace_period(self):
+        _, tokens = self.auth("alice")
+        rt = tokens["refresh_token"]
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)   # a lost answer, retried
+        with db.connect() as con:                       # after the grace period it is dead
+            con.execute("UPDATE refresh_tokens SET expires_at=1 WHERE token_hash=?", (appmod._sha256(rt),))
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
+
+    def test_refresh_tokens_are_capped_per_user(self):
+        for _ in range(db.MAX_REFRESH_TOKENS_PER_USER + 3):
+            self.assertEqual(self.login("alice").status_code, 200)
+            appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)
+        with db.connect() as con:
+            n = con.execute("SELECT COUNT(*) FROM refresh_tokens").fetchone()[0]
+        self.assertEqual(n, db.MAX_REFRESH_TOKENS_PER_USER)
+
+    def test_logout_with_push_token_removes_it(self):
+        h, tokens = self.auth("alice")
+        tok = "p" * 30
+        self.c.post("/api/push-token", headers=h, json={"token": tok})
+        r = self.c.post("/api/logout", json={"refresh_token": tokens["refresh_token"], "push_token": tok})
+        self.assertEqual(r.status_code, 204)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 0)
+
+    def test_notification_endpoints_are_rate_limited(self):
+        h, _ = self.auth("alice")
+        codes = [self.c.post("/api/push-token", headers=h, json={"token": "q" * 30}).status_code for _ in range(35)]
+        self.assertEqual(codes[:30], [204] * 30)
+        self.assertIn(429, codes[30:])
+
+    # ----------------------------------------------------------- systems and settings
+    def test_system_names_are_checked(self):
+        h, _ = self.auth("admin")
+        for bad in ("   ", "a‮b", "x​y", "line\nbreak"):
+            self.assertEqual(self.c.post("/api/devices", json={"name": bad}, headers=h).status_code, 422, repr(bad))
+        r = self.c.post("/api/devices", json={"name": "  Lawn  "}, headers=h)
+        self.assertEqual(r.json()["name"], "Lawn")
+
+    def test_users_cannot_change_the_safety_settings(self):
+        dev, ha = self.make_system()
+        self.c.put(f"/api/users/{self._uid('alice')}/devices", headers=ha, json={"device_ids": [dev]})
+        hu, _ = self.auth("alice")
+        r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"max_run_sec": 3000})
+        self.assertEqual(r.status_code, 403)
+
+    def _uid(self, name):
+        with db.connect() as con:
+            return con.execute("SELECT id FROM users WHERE username=?", (name,)).fetchone()["id"]
+
+    def test_a_schedule_save_cannot_undo_the_admins_cap(self):
+        dev, ha = self.make_system()
+        self.c.put(f"/api/users/{self._uid('alice')}/devices", headers=ha, json={"device_ids": [dev]})
+        hu, _ = self.auth("alice")
+        seen = self.c.get(f"/api/devices/{dev}", headers=hu).json()["config"]["version"]
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": 120})     # the admin lowers the cap
+        self.assertEqual(r.status_code, 200, r.text)
+        sched = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 60}]
+        r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"schedules": sched})     # the user saves afterwards
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["config"]["max_run_sec"], 120)
+        # and a save based on an outdated version is refused
+        r = self.c.put(f"/api/devices/{dev}/config", headers=hu, json={"schedules": sched, "base_ver": seen})
+        self.assertEqual(r.status_code, 409)
+
+    def test_overlapping_schedules_and_lowering_below_a_schedule(self):
+        dev, ha = self.make_system()
+        two = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 300}, {"en": True, "days": 127, "h": 6, "m": 0, "dur": 600}]
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": two})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("overlap", r.json()["detail"])
+        one = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 600}]
+        self.assertEqual(self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"schedules": one}).status_code, 200)
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": 120})
+        self.assertEqual(r.status_code, 422)
+        self.assertIn("Change that schedule first", r.json()["detail"])
+
+    def test_config_versions_go_up_with_every_save(self):
+        dev, ha = self.make_system()
+        versions = []
+        for secs in (300, 400, 500):
+            r = self.c.put(f"/api/devices/{dev}/config", headers=ha, json={"max_run_sec": secs})
+            versions.append(r.json()["config"]["version"])
+        self.assertEqual(versions, sorted(set(versions)))
+
+    def test_broker_actions_are_limited_per_hour(self):
+        h, _ = self.auth("admin")
+        codes = [self.c.post("/api/devices", json={"name": f"S{i}"}, headers=h).status_code for i in range(12)]
+        self.assertEqual(codes[:10], [201] * 10)
+        self.assertEqual(codes[10:], [429, 429])
+
+    def test_delete_says_so_when_the_broker_login_stays(self):
+        dev, h = self.make_system()
+        appmod.broker_user.side_effect = appmod.HTTPException(502, "Could not update broker credentials")
+        r = self.c.delete(f"/api/devices/{dev}", headers=h)
+        self.assertEqual(r.status_code, 502)
+        self.assertIn(f"garden-broker-user del {dev}", r.json()["detail"])
+        self.assertTrue(any("could not be removed" in t for t in self.audit_texts()))
+        with db.connect() as con:
+            self.assertIsNone(con.execute("SELECT 1 FROM devices WHERE id=?", (dev,)).fetchone())
+
+    # ----------------------------------------------------------- misc
+    def test_health_details_only_without_forwarding_headers(self):
+        local = TestClient(appmod.app, client=("127.0.0.1", 50000))
+        self.assertIn("version", local.get("/api/health").json())
+        self.assertEqual(local.get("/api/health", headers={"X-Forwarded-For": "1.2.3.4"}).json(), {"ok": True})
+        self.assertEqual(self.c.get("/api/health").json(), {"ok": True})            # a normal outside address
+
+    def test_big_bodies_are_refused(self):
+        r = self.c.post("/api/login", content=b"x" * 40_000, headers={"content-type": "application/json"})
+        self.assertIn(r.status_code, (413, 422))
+
+
+if __name__ == "__main__":
+    unittest.main()

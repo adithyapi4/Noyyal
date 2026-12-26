@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
     username   TEXT UNIQUE NOT NULL,
     pw_hash    TEXT NOT NULL,
     is_admin   INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    token_ver  INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS devices (
     id          TEXT PRIMARY KEY,
@@ -89,6 +90,8 @@ def migrate(con):
     cols = [r["name"] for r in con.execute("PRAGMA table_info(users)")]
     if "is_admin" not in cols:
         con.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    if "token_ver" not in cols:
+        con.execute("ALTER TABLE users ADD COLUMN token_ver INTEGER NOT NULL DEFAULT 0")
     dcols = [r["name"] for r in con.execute("PRAGMA table_info(devices)")]
     if "catch_up" not in dcols:
         con.execute("ALTER TABLE devices ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0")

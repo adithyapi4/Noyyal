@@ -1,4 +1,4 @@
-# Noyyal 1.0.7
+# Noyyal 1.0.8
 
 A home garden watering system you own end to end.
 
@@ -65,4 +65,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.7 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 (settings-version check, sign-out, delete warning).
+1.0.8 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.7","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.8","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -22,7 +22,7 @@ Restarting Mosquitto drops the controllers for a few seconds; they reconnect by 
 
 ```bash
 noyyal-admin list                                  # users, who sees which system, and all systems
-noyyal-admin create-user alice                     # a regular user (asks for a password, min 10 characters)
+noyyal-admin create-user alice                     # a regular user (asks for a password, min 12 characters, not a common password)
 noyyal-admin create-user bob --admin               # another admin
 noyyal-admin set-password alice                    # reset a forgotten password
 noyyal-admin promote alice | demote alice | delete-user alice
@@ -59,7 +59,7 @@ A stranger can therefore lock only their own address out of your name, never you
 so the message cannot be used to find out who has an account.
 
 Because the lock is per address, an attacker with many addresses could guess one name more freely, so there is a second brake per name:
-after 50 wrong passwords for the same name within 15 minutes, from anywhere, only addresses that signed in during the last 30 days may try
+after 10 wrong passwords for the same name within 15 minutes (about 960 guesses a day at most; `GARDEN_NAME_FAIL_MAX` changes it), from anywhere, only addresses that signed in during the last 30 days may try
 that name until the failures age out (the activity log gets one "Many failed sign-ins for the name ..." line). While that is on, a real user on a brand-new
 address has to wait; your usual phone and networks keep working. `noyyal-admin set-password` is never affected.
 A sign-in with a name that is not a valid user name format is logged as `invalid-name`.
@@ -67,7 +67,7 @@ A sign-in with a name that is not a valid user name format is logged as `invalid
 ## Sign-in flood brake
 
 Someone who tries many made-up user names from many addresses never trips the per-address block, and each try costs the server
-a slow password check (16 MB, and only 4 run at a time). So there is a global brake: when more than 60 sign-ins fail within 10 minutes
+a slow password check (32 MiB, and only 4 run at a time). So there is a global brake: when more than 60 sign-ins fail within 10 minutes
 (`GARDEN_LOGIN_FLOOD_MAX`, `GARDEN_LOGIN_FLOOD_MINUTES`), then for the next 10 minutes only addresses that **signed in successfully
 during the last 30 days** (a successful sign-in or token refresh) can try. Everyone else gets "Sign-in is limited for a few minutes" at once, without a
 password check, so your own phones, which refresh their sessions all the time, keep working. The brake stays on while refused attempts keep coming.
@@ -175,6 +175,9 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.7 to 1.0.8:** backend, **controller firmware** (1.0.8) and app change. Copy the files, install the new `deploy/garden-broker-user`, replace the sudoers line
+(docs/01) and restart; the database is upgraded by itself. **Everyone has to sign in again once** (old sessions carry no token counter). Passwords are only checked when they are set or changed, so existing
+ones keep working, but anyone with a password shorter than 12 characters or a common one will be refused if they change it to a similar one.
 **Updating from 1.0.6 to 1.0.7:** backend, **controller firmware** (1.0.7: settings versions only go up) and app change. Copy the files, install the new `deploy/garden-broker-user`
 (`sudo install -m 750 ... /usr/local/sbin/`, as in docs/01), the new `deploy/garden-backend.service` (adds `MemoryMax=512M`), run `sudo systemctl daemon-reload`, and restart. Raise the libraries
 (`requirements.txt` floors changed: redo `garden-make-lock` and the `--require-hashes` install, docs/01). Controllers update over the network (docs/05). Backend and firmware
@@ -197,9 +200,11 @@ Controllers are updated separately (docs/05); apps are updated by installing a n
 
 ```bash
 sudo cut -d: -f1 /etc/mosquitto/passwd                 # every broker login: "backend" plus one per system
-PW=$(sudo grep ^GARDEN_MQTT_PASS= /etc/garden/backend.env | cut -d= -f2)
-mosquitto_sub -h 127.0.0.1 -p 1883 -u backend -P "$PW" -t 'garden/#' -v          # watch all traffic (Ctrl+C)
-mosquitto_sub -h 127.0.0.1 -p 1883 -u backend -P "$PW" -t 'garden/#' -v --retained-only -W 3   # what the broker has stored
+# One-time: keep the broker password out of command lines (anyone on this server could see it with `ps`).
+# mosquitto_sub reads its default options from ~/.config/mosquitto_sub (check `man mosquitto_sub`, "FILES", for your version):
+mkdir -p ~/.config && umask 077 && printf -- '-h 127.0.0.1 -p 1883 -u backend -P %s\n' "$(sudo grep ^GARDEN_MQTT_PASS= /etc/garden/backend.env | cut -d= -f2)" > ~/.config/mosquitto_sub
+mosquitto_sub -t 'garden/#' -v                      # watch all traffic (Ctrl+C)
+mosquitto_sub -t 'garden/#' -v --retained-only -W 3   # what the broker has stored
 sudo ss -ltnp | grep mosquitto                         # listeners: 127.0.0.1:1883 and <your LAN address>:8883
 ```
 
@@ -278,3 +283,7 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 
 Do **not** add `NoNewPrivileges=yes` or `ProtectSystem=strict` to the service file: the backend uses `sudo` for the
 broker helper, and those settings would break adding and removing systems.
+This is a real trade-off: if the backend were taken over, the attacker could also use that helper. What it can do is limited (the helper accepts only a
+system id and a password in a fixed format, and the sudoers line lists its three actions), but it can change or remove any controller's login.
+Mosquitto's "dynamic security" plugin could replace the helper and allow the full sandbox; that is a larger change to how logins are managed and is not
+part of this package.

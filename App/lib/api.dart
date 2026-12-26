@@ -106,25 +106,28 @@ class Api {
   }
 
   // ------------------------------------------------------------ requests
-  Future<dynamic> _send(String method, String path, {Object? body, bool auth = true}) async {
+  /// [timeout] is longer for create/delete system: the server restarts or reloads the broker there.
+  Future<dynamic> _send(String method, String path,
+      {Object? body, bool auth = true, Duration timeout = const Duration(seconds: 15)}) async {
     if (auth && _access == null) {
       if (!await _refreshTokens()) throw ApiException(401, 'Please sign in again');
     }
-    var res = await _once(method, path, body, auth);
+    var res = await _once(method, path, body, auth, timeout);
     if (res.statusCode == 401 && auth) {
       if (!await _refreshTokens()) throw ApiException(401, 'Please sign in again');
-      res = await _once(method, path, body, auth);
+      res = await _once(method, path, body, auth, timeout);
     }
     return _decode(res);
   }
 
-  Future<http.Response> _once(String method, String path, Object? body, bool auth) async {
+  Future<http.Response> _once(
+      String method, String path, Object? body, bool auth, Duration timeout) async {
     try {
       final req = http.Request(method, Uri.parse('$baseUrl$path'));
       req.headers['content-type'] = 'application/json';
       if (auth && _access != null) req.headers['authorization'] = 'Bearer $_access';
       if (body != null) req.body = jsonEncode(body);
-      final streamed = await _client.send(req).timeout(const Duration(seconds: 15));
+      final streamed = await _client.send(req).timeout(timeout);
       return await http.Response.fromStream(streamed);
     } on TimeoutException {
       throw ApiException(0, 'The server did not answer. Check your connection.');
@@ -204,7 +207,8 @@ class Api {
 
   // ------------------------------------------------------------ admin
   Future<NewDevice> createDevice(String name) async {
-    final data = await _send('POST', '/api/devices', body: {'name': name}) as Map<String, dynamic>;
+    final data = await _send('POST', '/api/devices',
+        body: {'name': name}, timeout: const Duration(seconds: 90)) as Map<String, dynamic>;
     return NewDevice(
       Device.fromJson(data),
       Credentials.fromJson(data['credentials'] as Map<String, dynamic>),
@@ -217,7 +221,7 @@ class Api {
   }
 
   Future<void> deleteDevice(String id) async {
-    await _send('DELETE', '/api/devices/$id');
+    await _send('DELETE', '/api/devices/$id', timeout: const Duration(seconds: 90));
   }
 
   /// Newest first. Pass the id of the last item you have to get the next, older page.

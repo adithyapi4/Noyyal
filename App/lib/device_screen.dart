@@ -222,11 +222,11 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final minutes = double.tryParse(maxMin.text.trim().replaceAll(',', '.'));
     final hours = double.tryParse(maxDayH.text.trim().replaceAll(',', '.'));
     if (ok != true) return;
-    if (minutes == null) {
+    if (minutes == null || !minutes.isFinite) {
       _snack('Enter the maximum water time as a number of minutes');
       return;
     }
-    if (hours == null) {
+    if (hours == null || !hours.isFinite) {
       _snack('Enter the maximum water per day as a number of hours');
       return;
     }

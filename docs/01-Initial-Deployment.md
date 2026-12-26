@@ -34,6 +34,8 @@ sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirement
 sudo chown -R root:root /opt/garden-backend
 ```
 
+The `chown` line stops the service from being able to change its own code.
+
 Then pin every dependency by hash, so a tampered or substituted package is refused (hashes depend on your Python and platform, so they cannot ship with the zip):
 
 ```bash
@@ -41,14 +43,14 @@ sudo /opt/garden-backend/deploy/garden-make-lock          # writes /opt/garden-b
 sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock
 ```
 
-Once everything works, pin the library versions (docs/03, "Server hardening", item 3): `sudo /opt/garden-backend/deploy/garden-make-lock`.
+Check the libraries for known problems: `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock`.
 
-The last line stops the service from being able to change its own code.
-
-Run the unit tests. They should end with `OK`:
+Run the tests. They should end with `OK`. (`httpx` is only needed for `test_api.py`, which tests the whole sign-in and settings API against a temporary database;
+without it those tests are skipped and the output says `skipped=19`. They were written without being able to run them against FastAPI, so if one fails, send me the output:
+it may be a mistake in the test rather than in the backend.)
 
 ```bash
-cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+cd /opt/garden-backend && sudo ./venv/bin/pip install httpx && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
 ```
 
 Install the helper commands:
@@ -112,7 +114,7 @@ Each controller gets its own login later, automatically, when you add a system i
 **3d. Let the backend add and remove controller logins, and nothing else:**
 
 ```bash
-echo 'garden ALL=(root) NOPASSWD: /usr/local/sbin/garden-broker-user *' | sudo tee /etc/sudoers.d/garden-backend
+echo 'garden ALL=(root) NOPASSWD: /usr/local/sbin/garden-broker-user add *, /usr/local/sbin/garden-broker-user set *, /usr/local/sbin/garden-broker-user del *' | sudo tee /etc/sudoers.d/garden-backend
 sudo chmod 440 /etc/sudoers.d/garden-backend && sudo visudo -c
 ```
 
@@ -144,9 +146,9 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.7","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.8","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
-noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
+noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```
 
 `"mqtt":false` means the backend cannot reach the broker. Check `GARDEN_MQTT_PASS` and `sudo journalctl -u mosquitto -n 30`.

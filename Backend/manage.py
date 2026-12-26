@@ -18,10 +18,12 @@ import db
 import logic
 
 
-def ask_password():
+def ask_password(username=None):
     pw = getpass.getpass("Password: ")
-    if len(pw) < logic.MIN_PASSWORD_LEN:
-        sys.exit(f"Password must be at least {logic.MIN_PASSWORD_LEN} characters.")
+    try:
+        logic.check_password_policy(pw, username)
+    except ValueError as exc:
+        sys.exit(f"{exc}.")
     if pw != getpass.getpass("Repeat password: "):
         sys.exit("Passwords do not match.")
     return pw
@@ -53,7 +55,7 @@ def log_cli(action, dev=None, result=None, **detail):
 
 def cmd_create_user(a):
     name = clean_username(a.username)
-    pw = ask_password()
+    pw = ask_password(name)
     db.init()
     with db.connect() as con:
         if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
@@ -66,14 +68,14 @@ def cmd_create_user(a):
 
 def cmd_set_password(a):
     name = clean_username(a.username)
-    pw = ask_password()
+    pw = ask_password(name)
     db.init()
     with db.connect() as con:
         uid = get_user(con, name)["id"]
-        con.execute("UPDATE users SET pw_hash=? WHERE id=?", (logic.hash_password(pw), uid))
+        con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?", (logic.hash_password(pw), uid))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (uid,))   # sign out everywhere
     log_cli("user_password_reset", user=name)
-    print(f"Password changed for {name}; existing sessions end within 30 minutes.")
+    print(f"Password changed for {name}; all of their sessions have ended.")
 
 
 def cmd_promote(a):
@@ -255,7 +257,7 @@ def cmd_flash(a):
             print("Dry run. It would ask the controller to open a 5 minute update window with a one-time "
                   "password, then run:\n  " + flash.masked(cmd))
             return
-        if not a.yes and input("Flash this controller now? Any watering is stopped first. [y/N] ").strip().lower() != "y":
+        if not a.yes and input("Flash this controller now? The valve must be closed (the controller refuses an update while it is open). [y/N] ").strip().lower() != "y":
             sys.exit("Cancelled.")
         print("Asking the controller to open its update window...")
         ota_password = flash.new_ota_password()

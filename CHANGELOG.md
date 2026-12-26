@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.8
+Eighth round of review fixes: **backend, firmware (now 1.0.8) and app**. Upgrade steps: docs/03 ("Updating from 1.0.7 to 1.0.8"). **Everyone signs in again once.** You have not flashed a controller yet, so flash this build first.
+* **Passwords:** minimum 12 characters, a list of common passwords (also with digits/symbols added at the ends) is refused, as are passwords containing the user name, repeating too few characters or simple sequences. The per-name sign-in brake is stricter: 10 failures per 15 minutes (about 960 guesses a day at most; `GARDEN_NAME_FAIL_MAX`). Refresh tokens last 30 days (renewed on use), not 90.
+* **Access tokens end when the password changes:** a per-user token counter (in the token) changes on every password change or reset (also `noyyal-admin set-password`), so older access tokens stop working at once, not after 30 minutes.
+* **Spurious "watering stopped" notification fixed:** stored (retained) reports with no usable time, or older than 5 minutes, no longer start the timer that produces a "Finished (timer)" event after a backend restart.
+* **Junk push tokens** (the push service answers INVALID_ARGUMENT "not a valid registration token") are removed like dead ones; other 400 errors keep the tokens.
+* **Lowering the maximum water time** below an existing schedule now says which kind of problem it is ("Not saved: ... Change that schedule first").
+* **Version overflow:** a controller reporting a settings version of 2^32-1 or more is ignored, so the next version always fits the firmware.
+* **Names** now also refuse bidi and zero-width characters and other invisible Unicode (also replaced in log text).
+* **Firmware:** the uptime counter is advanced on every pass of the main loop, so a long broker outage with an idle valve cannot make the daily water window forget old runs.
+* **App:** create and delete system wait up to 90 s (the one-time controller password is no longer lost on a slow server); `NaN`/`Infinity` typed into a number box no longer crashes; password hints say 12 characters.
+* **Broker helper:** lock wait is 10 s (shorter than the backend's 20 s limit). sudoers now lists the helper's three actions instead of `*`. docs/03 says plainly that the sudo helper is a trade-off against `NoNewPrivileges`.
+* **Docs:** `mosquitto_sub` examples no longer put the broker password on the command line; the "16 MB" figure is 32 MiB; a dangling sentence in docs/01 is fixed; `pip-audit` is part of the install; keep `pubspec.lock`; optional `-aes256` for the signing key; the "manage.py flash" prompt no longer claims watering is stopped for you.
+* **Tests:** new `test_api.py` tests sign-in, sessions, settings and systems through the real API with a temporary database (needs `pip install httpx`; skipped otherwise). They could not be run against FastAPI where this package was written, only the same endpoint code called directly (38 checks), so a failure may be a mistake in the test.
+* Not added (by choice): "sign out all devices", app lock, TOTP for admins, Mosquitto dynamic security instead of the sudo helper.
+
 ## 1.0.7
 Seventh round of review fixes: **backend, firmware (now 1.0.7) and app**. Upgrade steps: docs/03 ("Updating from 1.0.6 to 1.0.7"). You have not flashed a controller yet, so flash this build first.
 * **Concurrent settings saves:** a schedule save could silently restore an admin's older maximum water time. Reading, checking and writing are now one transaction. The app sends the version it saw (`base_ver`); if someone else saved first, the save is refused (409) and the screen reloads.

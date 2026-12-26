@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.7)
+# 4. API reference (Noyyal 1.0.8)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -7,7 +7,7 @@ All bodies are JSON (`Content-Type: application/json`). Interactive docs are **o
 ## Conventions
 
 **Sign in** with `POST /api/login`, then send `Authorization: Bearer <access_token>` on every other call.
-The access token lasts 30 minutes; the refresh token lasts 90 days and is used once (each refresh returns a new pair).
+The access token lasts 30 minutes; the refresh token lasts 30 days from its last use and is used once (each refresh returns a new pair; a used token still works for 30 seconds, see below). The access token carries a counter that changes whenever the user's password is changed or reset, so **all older access tokens stop working at once**.
 
 **Errors** come back as `{"detail": "<message safe to show>"}` with these codes:
 
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.7", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.8", "time_ok": true, "reported_at": 1790000000.5
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -70,7 +70,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 | `POST /api/refresh` | `{"refresh_token"}` | a new token pair. The old refresh token works for 30 more seconds only (so a lost answer can be retried), then stops; a user keeps at most 20 |
 | `POST /api/logout` | `{"refresh_token","push_token"?}` | 204. With `push_token` the server also stops notifications to that phone |
 | `GET /api/me` | | `{"id","username","is_admin"}` |
-| `POST /api/me/password` | `{"old_password","new_password"}` (min 10 chars) | new token pair; other sessions are signed out. A wrong `old_password` gives 403 and counts like a failed sign-in (throttle, address block, activity log) |
+| `POST /api/me/password` | `{"old_password","new_password"}` (min 12 chars, not a common password, not containing the user name: 422 otherwise) | new token pair; other sessions are signed out. A wrong `old_password` gives 403 and counts like a failed sign-in (throttle, address block, activity log) |
 
 ## Systems
 
@@ -123,7 +123,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.7","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.8","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

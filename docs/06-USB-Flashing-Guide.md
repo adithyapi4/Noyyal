@@ -25,7 +25,8 @@ All controllers use the same `server_key.h`.
 Network updates only accept firmware signed with your private key (docs/05). Make the key pair once, on your PC, in a folder that is **not** the sketch folder:
 
 ```bash
-openssl genrsa -out private.key 2048
+openssl genrsa -out private.key 2048     # (optional: add -aes256 to protect the key with a passphrase; signing then asks for it each time.
+                                                  #  If the signing step hangs waiting for it, tell me; the key on its own PC drive is still the main protection)
 openssl rsa -in private.key -outform PEM -pubout -out public.key
 ```
 
@@ -45,7 +46,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
   The sketch will not compile while it is empty. Use a long random value (for example `openssl rand -hex 8`) and keep it with your notes: you need it whenever you
   open the setup page. All controllers can share it.
 * `DEFAULT_MAX_DAILY_SEC`: the daily water limit the controller uses until the server sends one (default 3 hours). The admin changes the real one in the app.
-* `FW_VERSION`: shown in the app. Currently `"1.0.7"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.8"`.
 
 ## 4. Board settings (Tools menu)
 
@@ -60,7 +61,7 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.7`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.8`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

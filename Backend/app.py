@@ -32,19 +32,20 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
 BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-broker-user")
 
 ACCESS_TTL = 30 * 60              # access token: 30 minutes
-REFRESH_TTL = 90 * 24 * 3600      # refresh token: 90 days
+REFRESH_TTL = 30 * 24 * 3600      # refresh token: 30 days (renewed each time it is used)
 DEFAULT_ON_SEC = 600              # used when the app does not say how long to water
 
 throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
 event_limiter = logic.RateLimiter(max_events=30, window_sec=3600)   # watering events per system per hour
-name_fails = logic.FailCounter(max_fails=50, window_sec=900, max_keys=5000)   # failures per name, any address
+NAME_FAIL_MAX = int(os.environ.get("GARDEN_NAME_FAIL_MAX", "10"))
+name_fails = logic.FailCounter(max_fails=NAME_FAIL_MAX, window_sec=900, max_keys=5000)   # failures per name, any address
 _no_address_total = [0]
 no_address_log = logic.SampledLog(1, 3600)      # sign-ins that arrived with no client address
 dropped_events = {}                             # system id -> watering events not announced this hour
@@ -55,6 +56,13 @@ user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
 
 # Admin actions that restart or reload the broker (a restart drops every controller for a few seconds).
 broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
+
+
+def policy(password, username):
+    try:
+        logic.check_password_policy(password, username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 
 
 def rate_limit_broker():
@@ -499,7 +507,7 @@ def _heal_config_version(dev, state):
     takes them and the app does not show a wrong "applied"."""
     try:
         v = state.get("cfgVer")
-        if not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32:
+        if not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32 - 1:
             return
         with db.connect() as con:
             con.execute("BEGIN IMMEDIATE")
@@ -687,8 +695,9 @@ REFRESH_GRACE_SEC = 30
 
 def issue_tokens(con, user_id):
     now = int(time.time())
+    tv = con.execute("SELECT token_ver FROM users WHERE id=?", (user_id,)).fetchone()["token_ver"]
     access = jwt.encode({"sub": str(user_id), "iat": now, "exp": now + ACCESS_TTL,
-                         "typ": "access"}, JWT_SECRET, algorithm="HS256")
+                         "typ": "access", "tv": tv}, JWT_SECRET, algorithm="HS256")
     refresh = secrets.token_urlsafe(32)
     con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
                 (_sha256(refresh), user_id, now + REFRESH_TTL))
@@ -709,9 +718,10 @@ def current_user(authorization: str = Header(default="")):
     if claims.get("typ") != "access":
         raise HTTPException(401, "Session expired")
     with db.connect() as con:
-        row = con.execute("SELECT id, username, is_admin FROM users WHERE id=?",
+        row = con.execute("SELECT id, username, is_admin, token_ver FROM users WHERE id=?",
                           (user_id,)).fetchone()
-    if not row:
+    # "tv" changes whenever the password is changed or reset, which ends every older access token at once.
+    if not row or claims.get("tv") != row["token_ver"]:
         raise HTTPException(401, "Session expired")
     return {"id": row["id"], "username": row["username"], "is_admin": bool(row["is_admin"])}
 
@@ -1029,6 +1039,8 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
         try:
             clean = logic.validate_config(max_run, tz_min, schedules, max_daily)
         except ValueError as exc:
+            if body.schedules is None:     # the change itself is fine, but an existing schedule no longer fits
+                raise HTTPException(422, f"Not saved: {exc}. Change that schedule first, then try again")
             raise HTTPException(422, str(exc))
         con.execute(
             "UPDATE devices SET name=?, max_run_sec=?, max_daily_sec=?, tz_min=?, schedules=?, catch_up=?, "
@@ -1121,8 +1133,9 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         raise HTTPException(403, "Current password is wrong")
     pw_throttle.success(user["username"])
     ip_ok(ipk)
+    policy(body.new_password, user["username"])
     with db.connect() as con:
-        con.execute("UPDATE users SET pw_hash=? WHERE id=?",
+        con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",
                     (logic.hash_password(body.new_password), user["id"]))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others
         tokens = issue_tokens(con, user["id"])      # this device stays signed in
@@ -1143,6 +1156,7 @@ def create_user(body: UserCreateIn, admin=Depends(require_admin)):
     name = body.username.strip().lower()
     if not logic.USERNAME_RE.match(name):
         raise HTTPException(422, "Username must be 3-32 characters: a-z 0-9 . _ -")
+    policy(body.password, name)
     with db.connect() as con:
         if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
             raise HTTPException(409, "That username is taken")
@@ -1186,7 +1200,8 @@ def set_user_devices(user_id: int, body: UserDevicesIn, admin=Depends(require_ad
 def reset_password(user_id: int, body: PasswordResetIn, admin=Depends(require_admin)):
     with db.connect() as con:
         target = _user_row(con, user_id)["username"]
-        con.execute("UPDATE users SET pw_hash=? WHERE id=?",
+        policy(body.new_password, target)
+        con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",
                     (logic.hash_password(body.new_password), user_id))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user_id,))
         db.remove_all_push_tokens(con, user_id)       # a reset cuts off everything: notifications too

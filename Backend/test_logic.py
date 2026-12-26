@@ -554,6 +554,26 @@ class Round7Tests(unittest.TestCase):
             self.assertEqual(line["kind"], "security")
 
 
+class Round8Tests(unittest.TestCase):
+    def test_unicode_tricks_in_names(self):
+        for bad in ("a\u202eb", "x\u200by", "p\u2066q", "\ufeffname", "a\u2028b", "a\ue000b"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                logic.clean_name(bad)
+        self.assertEqual(logic.clean_name("Vorgarten \u00e4\u00f6 \u0baa\u0bc1\u0bb2\u0bcd"), "Vorgarten \u00e4\u00f6 \u0baa\u0bc1\u0bb2\u0bcd")
+        self.assertEqual(logic.clean_text("a\u202eb\u200bc"), "a?b?c")
+
+    def test_password_policy(self):
+        ok = ("correct horse battery", "garden-Wat3r-fall-77", "Tr0ub4dor&3-xylophone")
+        for pw in ok:
+            logic.check_password_policy(pw, "bob")
+        bad = ("short", "password1234", "Password123!!!", "qwertyuiop12", "aaaaaaaaaaaaa", "123456789012",
+               "bobbyboby1234", "abcdefghijkl", "Welcome12345")
+        for pw in bad:
+            with self.assertRaises(ValueError, msg=pw):
+                logic.check_password_policy(pw, "bob")
+        self.assertEqual(logic.MIN_PASSWORD_LEN, 12)
+
+
 class PasswordHashUpgradeTests(unittest.TestCase):
     def test_new_hash_uses_current_parameters(self):
         h = logic.hash_password("correct horse battery")

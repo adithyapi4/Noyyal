@@ -139,5 +139,11 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Reset a user's password in the app: that user's phone no longer gets watering notifications (sign in again to get them back).
 - [ ] Delete a test system while the controller is switched off: the app warns that an offline controller keeps its schedules.
 - [ ] Controller (serial monitor): publish an old, lower settings version for a system; the controller ignores it ("Config" line does not appear).
+- [ ] A new password that is short, common ("Password123!") or contains the user name is refused, in the app and with `noyyal-admin create-user`.
+- [ ] After changing a password, the old session on another phone is signed out within seconds (not after 30 minutes).
+- [ ] After 10 wrong passwords for one name from different addresses, only addresses that signed in before can still try that name (activity log: "Many failed sign-ins ...").
+- [ ] Create and delete a system on a slow connection: the app waits (up to 90 s) instead of saying "server did not answer".
+- [ ] Typing `NaN` or `Infinity` as a number in the settings dialog or the schedule editor shows the "enter a number" message instead of crashing.
+- [ ] After restarting the backend while a controller's valve was open and reported earlier, no "Finished (timer)" notification arrives.
 - [ ] Copying a new system's password: after a minute the clipboard no longer holds it (while the app is still open).
 - [ ] `adb shell dumpsys package com.example.noyyal | grep -i allowBackup` does not list `ALLOW_BACKUP` (or: Android Settings shows no cloud backup for the app).

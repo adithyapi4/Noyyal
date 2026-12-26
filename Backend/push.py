@@ -101,6 +101,8 @@ class FcmSender:
         # project ID, which must never wipe everyone's tokens.
         if "UNREGISTERED" in text:
             return "invalid"
+        if "INVALID_ARGUMENT" in text and "registration token" in text.lower():
+            return "invalid"           # a malformed token (any other 400 may be our own message: keep tokens)
         log.warning("Push notification rejected: HTTP %s %s", status, text[:200])
         return "error"
 
@@ -143,7 +145,13 @@ class Notifier:
             self._thread.join(timeout=5)
 
     # called from the MQTT thread: must be quick
+    STALE_REPORT_SEC = 300
+
     def feed(self, dev, state, reported_at):
+        # A stored (retained) report from before a restart has no usable time, or an old one: it says
+        # nothing about what is happening now, and must not start a "finished" timer.
+        if reported_at is None or time.time() - reported_at > self.STALE_REPORT_SEC:
+            return
         ev = self.tracker.update(dev, state, reported_at)
         if ev:
             try:

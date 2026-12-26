@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import unicodedata
 import secrets
 import threading
 import time
@@ -20,7 +21,7 @@ HARD_CEILING_SEC = 4 * 3600
 DEFAULT_MAX_RUN_SEC = 900        # default "maximum water time" for a new system
 DEFAULT_TZ_MIN = 330             # UTC+5:30
 MAX_SCHEDULES = 3
-MIN_PASSWORD_LEN = 10
+MIN_PASSWORD_LEN = 12
 DEFAULT_MAX_DAILY_SEC = 3 * 3600  # default "maximum water per 24 hours" for a new system
 MIN_MAX_DAILY_SEC = 60
 MAX_MAX_DAILY_SEC = 24 * 3600
@@ -31,25 +32,70 @@ COMMAND_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 DEVICE_ID_RE = re.compile(r"^g[0-9a-f]{8}$")
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _bad_char(ch):
+    """Control, format (bidi marks, zero-width characters), private-use, surrogate and unassigned
+    characters, and line/paragraph separators: they can hide or fake text in a log or a notification."""
+    cat = unicodedata.category(ch)
+    return cat[0] == "C" or cat in ("Zl", "Zp")
 
 
 def clean_name(value):
     """A system name as typed: surrounding spaces removed, and it must not be empty or contain
-    control characters. Raises ValueError otherwise."""
+    characters that cannot be shown safely. Raises ValueError otherwise."""
     name = str(value).strip()
     if not name:
         raise ValueError("The name cannot be empty")
-    if _CONTROL_RE.search(name):
+    if any(_bad_char(ch) for ch in name):
         raise ValueError("The name contains characters that are not allowed")
     return name
 
 
 def clean_text(text):
-    """Replace control characters (terminal escapes, line breaks) so nothing typed by a stranger
-    can change what a terminal shows or fake an extra log line."""
-    return _CONTROL_RE.sub("?", str(text))
+    """Replace such characters, so nothing typed by a stranger can change what a terminal shows,
+    fake an extra log line or reorder the text around it."""
+    return "".join("?" if _bad_char(ch) else ch for ch in str(text))
+
+
 _PW_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"   # no look-alike characters (easy to type)
+
+
+# The most common passwords (lower case). A password is also refused if only digits or symbols were
+# added at the ends of one of these ("Password123!" = "password").
+_COMMON_PASSWORDS = frozenset("""
+password passw0rd p@ssword p@ssw0rd pass word qwerty qwertyuiop qwertyuiopasdfghjkl asdfghjkl zxcvbnm
+qwertyui asdfgh zxcvbn letmein welcome welcome1 admin administrator root toor login master hello
+hello123 helloworld iloveyou ilovegod ilovemyself monkey dragon football baseball basketball soccer
+cricket hockey tennis abc123 abcdefgh abcdefghij abcdefghijkl abcd1234 trustno1 sunshine princess
+superman batman spiderman starwars pokemon naruto shadow master michael jennifer jordan jessica
+charlie donald freedom whatever computer internet security changeme default guest test testing
+secret secret123 mypassword mypass myname access killer hunter ranger harley summer winter spring
+autumn flower garden gardening water watering noyyal swift garden-server freepbx asterisk mosquitto
+india india123 bharat chennai bangalore mumbai delhi kolkata hyderabad coimbatore tamilnadu kerala
+iloveu iloveyou2 lovely loveyou number1 bigdaddy chocolate cookie cheese banana orange purple
+yankees cowboys ferrari mercedes toyota honda nissan suzuki hyundai tata mahindra ganesh krishna
+rama shiva sairam om123 jaishriram namaste
+""".split())
+
+
+def check_password_policy(password, username=None):
+    """Raise ValueError (a message that is safe to show) if a NEW password is too guessable.
+    The length rule is enforced separately (MIN_PASSWORD_LEN)."""
+    pw = str(password)
+    if len(pw) < MIN_PASSWORD_LEN:
+        raise ValueError(f"The password must be at least {MIN_PASSWORD_LEN} characters")
+    low = pw.lower()
+    core = re.sub(r"^[^a-z]+|[^a-z]+$", "", low)          # without digits/symbols at the ends
+    if low in _COMMON_PASSWORDS or core in _COMMON_PASSWORDS:
+        raise ValueError("That password is too common. Use a longer phrase that only you know")
+    if len(set(low)) < 5:
+        raise ValueError("That password repeats too few different characters")
+    name = (username or "").strip().lower()
+    if len(name) >= 3 and name in low:
+        raise ValueError("The password must not contain the user name")
+    if low.isdigit() or low in "01234567890123456789" or low in "abcdefghijklmnopqrstuvwxyz":
+        raise ValueError("That password is a simple sequence")
 
 
 # ---------------------------------------------------------------- passwords

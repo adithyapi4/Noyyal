@@ -225,7 +225,7 @@ class _UsersTabState extends State<_UsersTab> {
       'New user',
       [
         const FieldSpec('Username', hint: 'letters, numbers and . _ -'),
-        const FieldSpec('Password', obscure: true, hint: 'At least 10 characters'),
+        const FieldSpec('Password', obscure: true, hint: 'At least 12 characters'),
       ],
       ok: 'Create',
     );
@@ -267,7 +267,7 @@ class _UsersTabState extends State<_UsersTab> {
     final v = await askForm(
       context,
       'New password for ${u.username}',
-      [const FieldSpec('New password', obscure: true, hint: 'At least 10 characters')],
+      [const FieldSpec('New password', obscure: true, hint: 'At least 12 characters')],
       ok: 'Change',
     );
     if (v == null) return;

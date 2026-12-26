@@ -68,7 +68,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'Change password',
       [
         const FieldSpec('Current password', obscure: true),
-        const FieldSpec('New password', obscure: true, hint: 'At least 10 characters'),
+        const FieldSpec('New password', obscure: true, hint: 'At least 12 characters'),
       ],
       ok: 'Change',
     );

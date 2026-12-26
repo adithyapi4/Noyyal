@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.24
+**Firmware only** (the backend and app have only a new version number). Network updates did not work: `noyyal-admin flash` always ended in "Authentication Failed" (controller log: `Firmware update error 0`).
+* **Cause (found with a stock-library control test on ESP8266 core 3.1.2):** the core keeps the first password it is given to `ArduinoOTA` and silently ignores every later `setPassword()`/`setPasswordHash()`, even after restarting the service. The firmware started the service at boot with a random password and tried to replace it with the server's one-time password when a window opened, so the one-time password was never accepted.
+* **Fix:** the update service is no longer started at boot. It is started when the server opens a window, with that window's one-time password as its first and only password. When the window ends without an update the controller restarts as soon as the valve is closed (that closes the service and forgets the password). A successful update restarts it as before. Outside a window no network port for updates is open at all, which is stronger than before. One consequence: if an update fails and you run the command again in the same window, the controller refuses once and restarts; run it again about a minute later.
+* The daily water budget survives that restart (it is kept in RTC memory since 1.0.23).
+* docs/02 has a new section 8a: how to build the app when the Flutter project already exists (replace only `lib`, raise the build number, keep the signing key and `google-services.json`).
+* docs/05 and docs/08 describe the new behaviour. Flash 1.0.24 once over USB; network updates work from then on.
+
 ## 1.0.23
 **Backend, firmware and app**, from the review of 1.0.22.
 * **First day of an every-N-days schedule** can now only be today or tomorrow (the server refuses a later date). A phone with a wrong date can no longer save a schedule that looks enabled but waters nothing for months. In the app the **Today** choice is greyed out once the start time has passed, because the first watering would otherwise be N days later.
@@ -9,6 +17,8 @@
 * Firmware prints a **warning** if the broker key's curve is not P-256 (it does not refuse: the field was not verified on core 3.1.2). Re-test the key repair whenever the ESP8266 core is updated.
 * Docs: README now says that after a power cut the internet is needed before schedules start; docs/05 no longer says the update password shows in `ps`.
 * Tests: the API tests reset the refresh limiter, which made one test fail only in a full run.
+* **`noyyal-admin flash` failed with `espota.py: error: no such option: -t`.** The `espota.py` that ships with ESP8266 core 3.1.2 has no timeout option, and the flasher passed one (`-t 15`) that was never tried against the real script. It is removed; espota's own timeout applies.
+* `noyyal-admin flash` no longer ends in a Python traceback when it cannot read the firmware file (your home folder is private to the `garden` user it runs as): it now says to copy the file to `/tmp` and gives the exact commands.
 
 ## 1.0.22
 **Backend, firmware and app.** Repeat options for schedules, and a 3 minute manual run.

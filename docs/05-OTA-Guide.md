@@ -13,6 +13,7 @@ Two protections work together (since Noyyal 1.0.2):
   shared OTA password any more, in the firmware or on the server.
 
 **One-time requirements**
+0. **One window per start-up (1.0.24 and later).** The update service is not running on the controller until the server opens a window, and the ESP8266 core keeps the first password it is given. So when a window ends without an update, the controller restarts (as soon as the valve is closed) and the next window starts clean. If an update fails and you run `noyyal-admin flash` again within the same 5 minutes, the controller refuses once and restarts: wait about a minute and run it again.
 0. `noyyal-admin flash` passes the one-time update password to `espota.py` through standard input, not on a command line, so other users on the server cannot read it with `ps`.
 1. The controller already runs Noyyal 1.0.2 or newer firmware (with your `sign_key.h`) flashed over **USB** once (docs/06).
 2. The server has `espota.py` (A2 below).
@@ -115,6 +116,7 @@ Do one controller at a time and check it in the app before doing the next.
 | "too big for network updates" | In the Arduino IDE set **Flash Size 4MB (FS:1MB OTA:~1019KB)**, export again |
 | "with_bootloader image" | Use `garden_valve.ino.bin` (then sign it) |
 | Upload runs, then fails; the old version keeps running | The firmware was signed with a different key than the `sign_key.h` inside the controller. Check that you used the matching `private.key`; compare `openssl rsa -in private.key -pubout` with `sign_key.h` |
+| "Authentication Failed" | Only on firmware older than 1.0.24: the controller ignored the one-time password (found on ESP8266 core 3.1.2; flash 1.0.24 once over USB). |
 | "No response from device" | A firewall between server and controller; the controller also connects **back to the server** on a random port during upload. Allow LAN traffic both ways |
 | Upload finished but the version did not change | Wait a minute; check the app's info line or `noyyal-admin audit`; make sure you raised `FW_VERSION` |
 | The controller does not come back | Power-cycle it. If it still does not boot, flash over USB (docs/06). Your settings (ID, password, schedules) are kept in flash and survive updates |

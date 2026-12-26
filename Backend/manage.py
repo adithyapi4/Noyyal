@@ -270,10 +270,13 @@ def cmd_flash(a):
         audit_id = log_cli("firmware_flash", row["id"], result="failed",
                            file=os.path.basename(a.firmware), size=size, ip=ip, was=current_fw)
         if flash.run_espota(cmd, ota_password) != 0:
-            raise flash.FlashError("The upload failed. The most common cause is firmware signed with a different "
-                                   "key than the sign_key.h inside the controller (it then rejects the update "
-                                   "and keeps running the old version). Otherwise check that the controller is "
-                                   "on the same network and try again.")
+            raise flash.FlashError("The upload failed. If the output above says \"Authentication Failed\", the "
+                                   "controller refused the one-time password: it is running firmware older than "
+                                   "1.0.24 (flash that once over USB), or a window was already used since its "
+                                   "last start (wait a minute and run the command again). If the upload ran to the "
+                                   "end and then failed, the usual cause is firmware signed with a different key "
+                                   "than the sign_key.h inside the controller. Otherwise check that the controller "
+                                   "is on the same network and try again.")
 
         with db.connect() as con:
             con.execute("UPDATE audit SET result='ok' WHERE id=?", (audit_id,))
@@ -293,6 +296,14 @@ def cmd_flash(a):
               "Check the app: the system's info line shows the firmware version.")
     except flash.FlashError as e:
         sys.exit(str(e))
+    except PermissionError as e:
+        # noyyal-admin runs as the "garden" user, which cannot enter your home folder (it is private).
+        sys.exit(f"The tool (it runs as the 'garden' user) cannot read {e.filename or 'that file'}: your home folder is private.\n"
+                 "Copy the file to /tmp, give the full path, and delete it afterwards:\n"
+                 "  cp ~/garden_valve.ino.bin.signed /tmp/ && chmod 644 /tmp/garden_valve.ino.bin.signed\n"
+                 "  noyyal-admin flash <system id> /tmp/garden_valve.ino.bin.signed --dry-run")
+    except OSError as e:
+        sys.exit(f"Could not read the file: {e}")
 
 
 def main():

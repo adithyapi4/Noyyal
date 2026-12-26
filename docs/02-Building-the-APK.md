@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.23+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.24+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -178,8 +178,42 @@ The file is `build\app\outputs\flutter-apk\app-release.apk`. Optional, smaller f
 * Or by cable: `adb install -r build\app\outputs\flutter-apk\app-release.apk`.
 * Give the same APK to your other users the same way.
 
-To release an update later: raise the number after `+` in `version:`, run the three build commands again, and install
-over the old app. Settings and the sign-in survive.
+To release an update later when the project already exists, follow section 8a.
+
+## 8a. Updating the app when the project already exists
+
+Use this when you built the app before and have a new package (new version of `Noyyal`). **Do not create a new project:**
+your signing key, `android\key.properties` and `google-services.json` live in the old one, and an APK signed with a different key
+cannot be installed over the old app.
+
+1. Unzip the new package somewhere else, for example `C:\temp\Noyyal`.
+2. Replace only the `lib` folder of your project (the folder that contains `pubspec.yaml`). In PowerShell, with your own paths:
+   ```powershell
+   Remove-Item C:\path\to\your\project\lib -Recurse -Force
+   Copy-Item C:\temp\Noyyal\Noyyal\App\lib C:\path\to\your\project\lib -Recurse
+   ```
+   Leave alone: the whole `android\` folder (signing setup, `key.properties`, `google-services.json`), the keystore file, and `pubspec.yaml`
+   except for step 3. The package's `App\android-res` folder only matters for a brand new project (section 3); an existing project
+   already has those files.
+3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.24+5`. The number after `+`
+   must be higher than the one you built last time (the part before it is just the name shown in the app).
+4. Build:
+   ```powershell
+   cd C:\path\to\your\project
+   flutter clean
+   flutter pub get
+   flutter analyze
+   flutter build apk --release
+   ```
+   Lines marked "info" in `flutter analyze` are fine. An **error** or a **warning** is not: fix it (or send it to whoever maintains the
+   package) before you build.
+5. Install `build\app\outputs\flutter-apk\app-release.apk` as in section 8: copy it to the phone and open it, or
+   `adb install -r build\app\outputs\flutter-apk\app-release.apk`. It installs over the old app; the sign-in and settings survive.
+
+If Android says the app cannot be installed over the old one, the APK was signed with a different key. Check that
+`android\key.properties` still points to your original keystore, and that `flutter build` did not create a new debug-signed APK.
+
+Packages that change only the backend or the firmware (see the update section of docs/03 for that version) need no new APK.
 
 ## 9. If something goes wrong
 

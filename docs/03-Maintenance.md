@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.23","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.24","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,11 +176,13 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.23 to 1.0.24:** **firmware only** (flash it over USB this time: the network update of older firmware cannot work, see below). The backend and the app are unchanged except for the version number, so copying `app.py` is optional. Network updates now work: the controller starts its update service only when the server opens a window (see docs/05). Check with `noyyal-admin flash <id> <file>`: it must end with "Done. The controller is back and reports firmware 1.0.24".
+
 **Updating from 1.0.22 to 1.0.23:** copy `Backend/logic.py` and `Backend/app.py` to `/opt/garden-backend/` and restart the service (no database change), install the new app, and flash firmware 1.0.23. To check the budget: start a 5 minute run, press the board's reset button after 2 minutes, then look at the app: "left today" must be about 5 minutes lower than before the run, not back to the full amount.
 
 **Updating from 1.0.21 (or earlier) to 1.0.22:** this adds the schedule repeat options (every day, every other day, every N days) and the 3 minute "Water now" choice.
 1. Copy `Backend/logic.py` and `Backend/app.py` to `/opt/garden-backend/`, then `sudo systemctl restart garden-backend`. The database needs no change.
-2. Install the new app (build the APK as in docs/02; the version is 1.0.22+1).
+2. Install the new app (build the APK as in docs/02, section 8a, if the project already exists; the version is 1.0.22+1).
 3. Flash firmware 1.0.22 on each controller (docs/06 over USB, or the backend's OTA command). **An every-N-days schedule can only be saved once the controller reports firmware 1.0.22 or later**; until then the app shows an error and the weekday options keep working. After flashing, set `RELAY_FLOAT_OFF` and the pins in the sketch as before.
 4. To check: in the app add a schedule, choose "Every other day", pick today or tomorrow, and save. The list shows "Every other day · from Thu 3 Dec". Use a start time 2 minutes ahead with "Today" and watch the controller start it, and confirm it does not start the next day.
 
@@ -230,7 +232,7 @@ backend both log in as `backend`; the new client-id setting applies to port 8883
 flash them once over USB (docs/06). Run `sudo chmod 700 /var/lib/garden` too (docs section "Server hardening").
 If something is wrong, stop the service, restore the backup file over
 `/var/lib/garden/garden.db` (and delete `/var/lib/garden/garden.db-wal` and `garden.db-shm` if they exist: the database uses a write-ahead log, and an old log must not be applied to a restored file), put the old code back, and start it again.
-Controllers are updated separately (docs/05); apps are updated by installing a new APK (docs/02).
+Controllers are updated separately (docs/05); apps are updated by installing a new APK (docs/02, section 8a: how to do it when the project already exists).
 
 ## Broker commands
 

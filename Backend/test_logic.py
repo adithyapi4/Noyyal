@@ -668,6 +668,36 @@ class Round14Tests(unittest.TestCase):
         logic.check_password_policy("garden-Wat3r-fall-77 \u00e9\u4e2d", "bob")      # real Unicode is fine
 
 
+class FlashPermissionMessage(unittest.TestCase):
+    def test_a_private_home_folder_gives_advice_not_a_traceback(self):
+        import os
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "manage.py")).read()
+        self.assertIn("except PermissionError as e:", src)
+        self.assertIn("cp ~/garden_valve.ino.bin.signed /tmp/", src)
+
+
+class FirmwareOtaDesign(unittest.TestCase):
+    def test_the_update_service_starts_only_in_a_window_with_its_one_time_password(self):
+        import os
+        import re
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve", "garden_valve.ino")
+        if not os.path.exists(path):
+            self.skipTest("the firmware folder is not here")
+        src = open(path).read()
+        self.assertNotIn("randomOtaPassword", src)
+        self.assertNotIn("TRIAL", src)
+        setup_ota = src.split("void setupOta()")[1].split("// ----")[0]
+        self.assertNotIn("ArduinoOTA.begin", setup_ota)         # nothing listens at boot
+        self.assertNotIn("setPassword", setup_ota)
+        window = src.split("bool startOtaWindow(")[2].split("void closeOtaWindow()")[0]   # the definition, not the prototype
+        self.assertLess(window.index("ArduinoOTA.setPassword(otaPw)"), window.index("ArduinoOTA.begin(false)"))
+        self.assertIn("if (otaStarted)", window)                # the password cannot be replaced: one window per start
+        self.assertIn("otaRestart = true;", src.split("void closeOtaWindow()")[1].split("}")[0])
+        loop = src.split("void loop()")[1]
+        self.assertIn("if (otaWindow) {\n      ArduinoOTA.handle();", loop)
+        self.assertIn("if (otaRestart && !valveOn)", loop)
+
+
 class IntervalScheduleTests(unittest.TestCase):
     NOW = 1_790_000_000                      # a fixed "now" (local day 20_732 at UTC+5:30)
     TODAY = (NOW + 330 * 60) // 86400

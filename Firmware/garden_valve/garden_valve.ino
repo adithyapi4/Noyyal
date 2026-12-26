@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.23"
+#define FW_VERSION "1.0.24"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -716,24 +716,34 @@ void startWifi(bool forcePortal) {
 
 // ------------------------------------------------------------
 // Network updates (OTA).
-// Closed by default: ArduinoOTA always runs, but its password is a random value nobody knows. The server
-// opens a window by sending the "ota" command (encrypted MQTT) with a one-time password. Every update
-// must also carry a signature made with the private key that belongs to sign_key.h.
+// Closed by default: the update service is not even running (no network port is open). The server opens a
+// window by sending the "ota" command (encrypted MQTT) with a one-time password; only then is the service
+// started, with that password. Every update must also carry a signature made with the private key that
+// belongs to sign_key.h.
+// The ESP8266 core keeps the FIRST password it is given: changing it while the service runs is silently
+// ignored (found on core 3.1.2 with a stock-library control test). So there is one window per start: when
+// it ends without an update, the controller restarts (as soon as the valve is closed), which closes the
+// service. An update that succeeds restarts the controller by itself.
 // ------------------------------------------------------------
 bool     otaWindow    = false;
 bool     otaKeyBroken = false;    // sign_key.h could not be read: refuse all network updates
 uint32_t otaCloseAt   = 0;        // millis() when the window ends
+bool     otaStarted   = false;    // the update service has been started since this start-up
+bool     otaRestart   = false;    // restart as soon as the valve is closed
 char     otaPw[41];
-
-void randomOtaPassword() {        // 32 hex characters from the hardware random generator
-  for (int i = 0; i < 4; i++) snprintf(otaPw + i * 8, 9, "%08x", (unsigned)RANDOM_REG32);
-  ArduinoOTA.setPassword(otaPw);
-}
 
 bool startOtaWindow(const char* password, uint32_t seconds) {
   if (otaKeyBroken || !password) return false;
+  if (otaStarted) {               // the password cannot be changed any more: start over cleanly, ask again
+    otaWindow  = false;
+    otaRestart = true;
+    Serial.println("A window was already used since this start-up: restarting, ask again in a minute");
+    return false;
+  }
   strlcpy(otaPw, password, sizeof(otaPw));
   ArduinoOTA.setPassword(otaPw);
+  ArduinoOTA.begin(false);        // false = no mDNS; the server uses the IP this controller reports
+  otaStarted = true;
   otaWindow  = true;
   otaCloseAt = millis() + seconds * 1000UL;
   Serial.printf("Network update window open for %u s\n", (unsigned)seconds);
@@ -741,9 +751,9 @@ bool startOtaWindow(const char* password, uint32_t seconds) {
 }
 
 void closeOtaWindow() {
-  otaWindow = false;
-  randomOtaPassword();
-  Serial.println("Network update window closed");
+  otaWindow  = false;
+  otaRestart = true;              // the only way to close the service and to forget the password
+  Serial.println("Network update window closed: restarting once the valve is closed");
 }
 
 // Only firmware signed with our private key is accepted, whatever way it arrives (network update window
@@ -764,7 +774,6 @@ void installSignatureCheck() {
 void setupOta() {
   if (otaKeyBroken) return;
   ArduinoOTA.setHostname(settings.devId);
-  randomOtaPassword();
   ArduinoOTA.onStart([]() {
     // An update blocks the main loop, so the valve must be shut before it begins.
     if (valveOn) closeValve("ota");
@@ -775,8 +784,7 @@ void setupOta() {
   ArduinoOTA.onError([](ota_error_t e) {
     Serial.printf("Firmware update error %u\n", (unsigned)e);
   });
-  ArduinoOTA.begin(false);   // false = no mDNS; the server uses the IP this controller reports
-  Serial.println("Network updates: signed firmware only, closed until the server opens a window");
+  Serial.println("Network updates: signed firmware only; the update service starts only when the server opens a window");
 }
 
 // ------------------------------------------------------------
@@ -865,8 +873,15 @@ void loop() {
 
   // 1b. Network updates: the window closes by itself (see the OTA section)
   if (!otaKeyBroken) {
-    ArduinoOTA.handle();
-    if (otaWindow && (int32_t)(millis() - otaCloseAt) >= 0) closeOtaWindow();
+    if (otaWindow) {
+      ArduinoOTA.handle();
+      if ((int32_t)(millis() - otaCloseAt) >= 0) closeOtaWindow();
+    }
+    if (otaRestart && !valveOn) {
+      Serial.println("Restarting to close the update service");
+      delay(200);
+      ESP.restart();
+    }
   }
 
   // 2. Network

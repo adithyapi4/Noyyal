@@ -174,7 +174,7 @@ _RUNNER = (
     "import sys, runpy\n"
     "pw = sys.stdin.readline().rstrip('\\n')\n"
     "espota, ip, port, fw = sys.argv[1:5]\n"
-    "sys.argv = [espota, '-i', ip, '-p', port, '-a', pw, '-f', fw, '-t', '15', '-r']\n"
+    "sys.argv = [espota, '-i', ip, '-p', port, '-a', pw, '-f', fw, '-r']\n"
     "runpy.run_path(espota, run_name='__main__')\n"
 )
 
@@ -191,7 +191,7 @@ def run_espota(cmd, password):
 
 def describe(espota, ip, firmware):
     """What is being run, for display (the password is never shown)."""
-    return f"python3 {espota} -i {ip} -p {OTA_PORT} -a ******** -f {firmware} -t 15 -r"
+    return f"python3 {espota} -i {ip} -p {OTA_PORT} -a ******** -f {firmware} -r"
 
 
 # ------------------------------------------------------------ one-time update window

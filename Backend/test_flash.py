@@ -177,7 +177,7 @@ class Command(unittest.TestCase):
         args = json.loads(open(fake + ".args").read())
         self.assertEqual(args[:6], ["-i", "192.168.1.50", "-p", "8266", "-a", "s3cret-pass"])
         self.assertEqual(args[6], "-f")
-        self.assertEqual(args[8:], ["-t", "15", "-r"])
+        self.assertEqual(args[8:], ["-r"])      # no "-t": the espota.py of ESP8266 core 3.1.2 refuses it
         cmd = flash.build_command(sys.executable, fake, "192.168.1.50", os.path.join(tmp, "fail.bin"))
         self.assertEqual(flash.run_espota(cmd, "x"), 3)                  # espota's exit code comes through
 

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.36","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.37","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -71,7 +71,15 @@ Because the lock is per address, an attacker with many addresses could guess one
 after 10 wrong passwords for the same name within 15 minutes (about 960 guesses a day at most; `GARDEN_NAME_FAIL_MAX` changes it), from anywhere, only addresses that signed in during the last 30 days may try
 that name until the failures age out (the activity log gets one "Many failed sign-ins for the name ..." line). While that is on, a real user on a brand-new
 address has to wait; your usual phone and networks keep working. `noyyal-admin set-password` is never affected.
-A sign-in with a name that is not a valid user name format is logged as `invalid-name`.
+A sign-in with a name that is not a valid user name format is logged as `invalid-name`, and a valid-looking name that is not an account is logged as
+`unknown-` plus a short fingerprint (so a password typed into the name box never reaches the logs).
+
+**Clearing the per-name brake yourself.** `noyyal-admin unblock` only clears blocked addresses; the per-name count is kept in the service's memory.
+It ages out by itself about 15 minutes after the last wrong attempt. To clear it at once: `sudo systemctl restart garden-backend` (a few seconds;
+signed-in phones carry on, controllers are not affected). Phones that are already signed in are never affected by this brake, only new sign-ins.
+
+A wrong password typed to CONFIRM an admin action (delete, rotate, raise a limit, add a system, create a user...) is counted like any wrong password
+and shows in Activity as "Wrong password when ... confirmed an admin action".
 
 ## Sign-in flood brake
 
@@ -185,6 +193,20 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.36 to 1.0.37:** **backend and firmware** (no app rebuild).
+1. Backend (on the server):
+   ```bash
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK`; the health check should show `"version":"1.0.37"`. If a test fails, keep the traceback and leave the service stopped.
+2. Firmware (optional, no hurry): it only changes what happens if the server and the controller ever disagree about a config. Flash it with your next firmware change.
+3. Check: type a wrong password in a confirm box (for example on rotate), then open Admin, Activity: the line reads "Wrong password when ... confirmed an admin action".
+
 **Updating from 1.0.35 to 1.0.36:** **backend, app and firmware.** Do the backend and the app together (the old app cannot delete a user or add a system against the new backend).
 1. Backend (on the server):
    ```bash
@@ -565,7 +587,7 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | "Sign-in is limited for a few minutes" | The flood brake is on (see "Sign-in flood brake"). Wait; it ends by itself, or sign in from a phone that signed in during the last 30 days |
 | "This address is blocked" | `noyyal-admin unblock <ip>` (blocks last 24 hours unless you changed `GARDEN_IP_BLOCK_HOURS`) |
 | "Request too large" (413) | A request body over 32 KB was refused. Normal app use never does this |
-| "Too many attempts. Try again in N seconds" | That account is locked for 15 minutes after 5 wrong passwords; wait or `noyyal-admin set-password` |
+| "Too many attempts. Try again in N seconds" | That account is locked for 15 minutes after 5 wrong passwords; wait or `noyyal-admin set-password`. If it is the per-name brake (new phone or network, "Many failed sign-ins for the name" in Activity), wait about 15 minutes or `sudo systemctl restart garden-backend` |
 | Serial monitor: `TLS error 27: Invalid signature` | Only on controllers flashed with 1.0.19 or older on core 3.1.2: the key's point was read without its leading `04`, so every handshake failed at once (70 ms). Flash 1.0.20 or later. Telling sign: the failure takes about 70 ms; a real signature check takes about a second. |
 | System shows Offline | Controller power/Wi-Fi; its serial monitor shows why (docs/06). TLS problem if `server_key.h` does not match the broker's key (`sudo garden-make-cert` reprints it). Wrong ID/password: rotate in the app and re-enter on the controller |
 | Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than 30 s (the answer `expired` or `bad`: check `timedatectl` on the server and `time_ok` in the app) |

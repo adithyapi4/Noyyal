@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.36"
+#define FW_VERSION "1.0.37"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -462,6 +462,12 @@ void applyConfigJson(JsonVariantConst d) {
     for (JsonObjectConst o : arr) {
       if (i >= 3) { allValid = false; Serial.println("More than 3 schedules: the rest are ignored"); break; }
       Schedule &s = cfg.s[i++];
+      if (o.isNull()) {                      // an entry that is not an object: a disabled schedule, and not "applied"
+        s = Schedule();
+        allValid = false;
+        Serial.println("Schedule entry is not an object, disabled");
+        continue;
+      }
       // The same limits the server enforces. A schedule with any wrong field is disabled (better no watering
       // than watering at a time nobody asked for) and the settings version stays as it was.
       bool fieldsOk = true;
@@ -650,7 +656,12 @@ void handleConfig(JsonDocument &d) {
   // Versions only go up (the backend bases them on the clock): the same one is already applied,
   // and an older one must never replace a newer one. Version 0 (no version) is always accepted.
   if (ver != 0 && ver <= cfg.ver) return;
+  // A version that was only partly accepted never advances cfg.ver, and the broker hands the retained config over
+  // again at every reconnect. Look at each such version once per boot, not again (and rewrite flash again) each time.
+  static uint32_t rejectedVer = 0;
+  if (ver != 0 && ver == rejectedVer) return;
   applyConfigJson(d);
+  rejectedVer = (ver != 0 && cfg.ver < ver) ? ver : 0;
   saveConfig();
   Serial.printf("Config v%u applied (maxRunSec=%u)\n", cfg.ver, cfg.maxRunSec);
   publishState();

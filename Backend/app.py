@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.36"
+VERSION = "1.0.37"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -1448,7 +1448,7 @@ def confirm_admin(admin, password: str, request: Request) -> None:
         raise HTTPException(401, "Please sign in again")
     if not check_password_counted(password, own["pw_hash"], ipk, pw_throttle, admin["username"]):
         pw_throttle.fail(admin["username"])
-        audit(admin["username"], "password_change_failed", ip=ip)
+        audit(admin["username"], "admin_confirm_failed", ip=ip)
         ip_failed(ipk)
         raise HTTPException(403, "Your own password is wrong")
     pw_throttle.success(admin["username"])

@@ -599,6 +599,9 @@ def audit_line(row, now):
     elif a == "password_change_failed":
         kind, text = "security", f"Wrong current password when {who} tried to change it" + (
             f" (from {d['ip']})" if d.get("ip") else "")
+    elif a == "admin_confirm_failed":
+        kind, text = "security", f"Wrong password when {who} confirmed an admin action" + (
+            f" (from {d['ip']})" if d.get("ip") else "")
     elif a == "config_version_healed":
         kind, text = "security", (f"{name or 'A system'} ran newer settings than the database knows "
                                   "(a restored backup?): the stored settings were sent again")

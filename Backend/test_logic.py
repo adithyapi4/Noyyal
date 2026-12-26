@@ -872,7 +872,7 @@ class Round17Tests(unittest.TestCase):
     def test_every_rejected_part_keeps_the_old_settings_version(self):
         src = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
-        self.assertEqual(fn.count("allValid = false;"), 8)   # schedules not a list, max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, a bad interval
+        self.assertEqual(fn.count("allValid = false;"), 9)   # schedules not a list, max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, a bad interval
 
     def test_mosquitto_waits_for_the_network_and_keeps_trying(self):
         text = self._read("deploy", "mosquitto-wait-for-network.conf")
@@ -967,7 +967,7 @@ class Round15Tests(unittest.TestCase):
         fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
         self.assertIn("if (newVer && allValid) cfg.ver = newVer;", fn)
         self.assertNotIn("if (newVer) cfg.ver = newVer;", fn)
-        self.assertEqual(fn.count("allValid = false;"), 8)     # schedules not a list, max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, invalid interval
+        self.assertEqual(fn.count("allValid = false;"), 9)     # schedules not a list, max run, max daily, tz, catch-up, a 4th schedule, a bad schedule field, invalid interval
 
     def test_a_stop_has_room_next_to_slow_requests(self):
         import os
@@ -1393,7 +1393,7 @@ class Round22Tests(unittest.TestCase):
         self.assertIn("bool closingSoon = valveOn && (remainingSec() < 15 || budgetLeftSec() < 15);", ino)
         self.assertIn("if (!closingSoon) mqttConnect();", ino)
         self.assertIn('schedules is not a list, ignored', ino)
-        self.assertEqual(ino.count("allValid = false;"), 8)
+        self.assertEqual(ino.count("allValid = false;"), 9)
 
 
 class Round23Tests(unittest.TestCase):
@@ -1461,6 +1461,41 @@ class Round23Tests(unittest.TestCase):
             with self.assertRaises(flash.FlashError, msg=repr(bad)):
                 flash.check_target_ip(bad)
         self.assertEqual(flash.check_target_ip(" 192.168.1.5 "), "192.168.1.5")
+
+
+class Round24Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_a_failed_admin_confirmation_has_its_own_activity_line(self):
+        row = {"id": 1, "ts": 1000, "actor": "admin", "action": "admin_confirm_failed", "detail": {"ip": "203.0.113.7"}}
+        line = logic.audit_line(row, 1001)
+        self.assertEqual(line["kind"], "security")
+        self.assertIn("confirmed an admin action", line["text"])
+        self.assertIn("203.0.113.7", line["text"])
+        src = self._read("app.py")
+        confirm = src.split("def confirm_admin(")[1].split("@app.get")[0]
+        self.assertIn('"admin_confirm_failed"', confirm)
+        self.assertNotIn('"password_change_failed"', confirm)
+        self.assertIn('"password_change_failed"', src.split("def change_my_password(")[1].split("@app")[0])
+
+    def test_a_rejected_config_version_is_looked_at_once(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        body = ino.split("void handleConfig(JsonDocument &d) {")[1].split("void onMessage")[0]
+        self.assertIn("static uint32_t rejectedVer = 0;", body)
+        self.assertLess(body.index("ver == rejectedVer) return;"), body.index("applyConfigJson(d);"))
+        self.assertIn("rejectedVer = (ver != 0 && cfg.ver < ver) ? ver : 0;", body)
+
+    def test_a_schedule_entry_that_is_not_an_object_is_rejected(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        loop = ino.split("for (JsonObjectConst o : arr) {")[1].split("bool fieldsOk = true;")[0]
+        self.assertIn("if (o.isNull()) {", loop)
+        self.assertIn("allValid = false;", loop)
 
 
 class Round12Tests(unittest.TestCase):

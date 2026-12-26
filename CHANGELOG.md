@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.37
+**Backend and firmware** (from the review of 1.0.36). No app change.
+* **Activity text for failed admin confirmations.** A wrong password typed to confirm an admin action (delete, rotate, raise a limit, add a system, create a user, choose systems, reset a password) was logged as "Wrong current password when X tried to change it". It now has its own action, shown as "Wrong password when X confirmed an admin action". The text is built on the server, so the app needs no rebuild. Old log lines keep their old wording.
+* **Firmware: a partly rejected config is looked at once.** A config with a rejected field never advances the stored version, so every broker reconnect re-applied the retained config and rewrote flash. Each such version is now ignored after the first look, until the next boot. A schedule entry that is not an object (for example `[1]`) is now treated as a rejected field instead of being silently accepted as a disabled schedule. Both only matter if server and firmware ever disagree, since the backend does not send either case.
+* Docs: how to clear the per-name sign-in brake (it ages out in about 15 minutes; `sudo systemctl restart garden-backend` clears it at once; `noyyal-admin unblock` does not), and a matching troubleshooting row.
+* Looked at and left alone: refresh-token grace stays 120 s (a longer grace does not help a phone that retries hours later, and lets a copied token live longer unnoticed); every save still revalidates the stored schedules (needed when a maximum run time is lowered); the dynamic-security plugin; Stop being best-effort over MQTT (the controller's own timer and the independent cutoff are the answer); NTP; FLAG_SECURE stays optional (docs/02 step 8b).
+
 ## 1.0.36
 **Firmware, backend and app** (from the review of 1.0.35).
 * **Firmware: a waiting schedule can no longer water for the maximum time.** The 1.0.34 wait for a back-to-back schedule remembered only the slot number. If a new config deleted or switched off that schedule within the 10 seconds, the slot read as duration 0, and `openValve(0)` treated 0 as "the maximum", up to 2 hours. The wait now checks that the schedule is still enabled with a duration above 0, and `openValve` refuses a run with no length instead of defaulting to the maximum (every caller already passes a real length; this also covers an enabled schedule saved with duration 0).

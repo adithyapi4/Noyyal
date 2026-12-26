@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.44","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.45","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -193,10 +193,10 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
-**Updating from 1.0.43 to 1.0.44 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend only.** No app rebuild and no flash: the app and firmware only carry the new version number.
+**Updating from 1.0.44 to 1.0.45 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend, plus an optional firmware flash.** No app rebuild. The firmware change is a compile-time safety check only (it refuses a build whose `HARD_CEILING_SEC` would not fit the schedule length), so flash it whenever you next flash anyway.
 1. Copy all the backend files (PowerShell on your PC; adjust the folder to where you unzipped):
    ```powershell
-   cd C:\Users\you\Downloads\Noyyal-1.0.44\Backend
+   cd C:\Users\you\Downloads\Noyyal-1.0.45\Backend
    scp (Get-ChildItem *.py | ForEach-Object Name) youruser@192.168.1.10:/tmp/
    ```
 2. On the server (from PowerShell: `ssh -t youruser@192.168.1.10`, then):
@@ -207,8 +207,10 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && sleep 2 && curl -s http://127.0.0.1:8765/api/health
    ```
-   The tests should end in `OK` (some tests are skipped on the server: they read the docs, app and firmware files, which are not there). The health check should show `"version":"1.0.44"`. If a test fails, keep the traceback and leave the service stopped.
+   The tests should end in `OK` (some tests are skipped on the server: they read the docs, app and firmware files, which are not there). The health check should show `"version":"1.0.45"`. If a test fails, keep the traceback and leave the service stopped.
 3. If you are coming from a version older than 1.0.35, also follow the older sections below (broker helper, ACL, `/srv/garden-fw`), and read the app and firmware notes there.
+
+**Updating from 1.0.43 to 1.0.44:** **backend only.** Copy every backend file and restart, as in the section above; the health check shows `"version":"1.0.44"`.
 
 **Updating from 1.0.42 to 1.0.43:** **backend only.** No app rebuild and no flash (they only carry the new version number).
 1. Copy the files (on your PC):
@@ -687,7 +689,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 
 **Watering safety**
 * **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.
-* **A run is always bounded on the controller**, but a hardware fault (a stuck relay, a relay module that chatters) is not something firmware can fix. The relay input is left floating in this build (`RELAY_FLOAT_OFF 1`); the proper transistor or MOSFET stage is in docs/06, and an independent timer in the water line is described under "Independent cutoff" below.
+* **A run is always bounded on the controller**, but a hardware fault (a stuck relay, a relay module that chatters) is not something firmware can fix. With `RELAY_FLOAT_OFF 1` (the example config uses `0`) the relay input is left floating while the valve is "off", which is the riskiest wiring: if you use it, treat the independent cutoff as required, not optional. The proper transistor or MOSFET stage is in docs/06, and an independent timer in the water line is described under "Independent cutoff" below. Check your own `device_config.h`.
 * **"Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller loses power before the window ends, catch-up waters again for the time left, within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. Not fixed because the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
 * **With catch-up off, a schedule is skipped** if the clock only becomes valid inside its own minute (for example power returns at 06:00:05). The minute counts as handled so that a crash and quick restart cannot start the same run twice.
 * **The daily-water record** is saved to short-term memory every 10 minutes and at every run. A soft reset loses at most about 10 minutes of that; a power cut starts with an empty record.
@@ -698,7 +700,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 * **The sign-in brakes can lock the owner out of a *new* address.** After 10 wrong passwords for a name (15 minutes) or 60 failed sign-ins from anywhere (10 minutes, extended while refused attempts keep coming, one hour at most), only addresses that signed in during the last 30 days may try. Phones that are already signed in and known addresses are not affected; `sudo systemctl restart garden-backend` clears the brakes.
 * **Five wrong passwords block an address for 24 hours.** Everyone behind one carrier address (CGNAT) shares it. Refreshing an existing session is not affected; `noyyal-admin unblock` lifts it.
 * **Admin password confirmations share one counter** with "change my password". Someone holding a stolen admin token (30 minutes) could lock those confirmations for 15 minutes.
-* **A lost refresh answer is forgiven later** (1.0.40): a used-up token is accepted again if it is the last one used up, the token it produced was never used and it was never used twice. A copied old token can win only once; the phone's next refresh then raises the alarm. Tying it to an address would break the case it fixes (a phone retrying on a different network).
+* **A lost refresh answer is forgiven later** (1.0.40), for 24 hours (1.0.45): a used-up token is accepted again if it was used less than 24 hours ago, is the last one used up, the token it produced was never used and it was never used twice. A copied old token can win only once; the phone's next refresh then raises the alarm. The address that redeems such a late retry is not recorded as a known address. Tying it to an address would break the case it fixes (a phone retrying on a different network). A phone that is offline for more than a day after a lost answer simply signs in again.
 * **The 120-second refresh grace** (a phone whose answer got lost may ask again) stays as it is.
 * **A forced sign-out** (the 90-day limit) does not remove the phone's push registration; only Sign out, a password change, a reset or a detected token reuse do. Push tokens belong to the user, not to a session.
 * **There is one admin.** An admin can reset or delete another admin's account; with one admin this cannot matter. Use `noyyal-admin` if you ever add a second.
@@ -706,7 +708,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 * **`/api/refresh` and `/api/logout` have no per-address limit** for bad tokens: a bad token costs one hash and one read, and the tokens are 256 bits.
 
 **Server and network**
-* **The service trusts `X-Forwarded-For` from `127.0.0.1`** (the Funnel proxy). A program running on the server itself that can reach `127.0.0.1:8765` could claim any client address and sidestep the per-address block; it still faces the per-name counter, the slow password check and the 12-character minimum. A Unix socket does not fix this: uvicorn then either ignores the address entirely or trusts the client's own leftmost `X-Forwarded-For` entry. Keep the `/api/ip` check from docs/01 and repeat it after a Tailscale upgrade.
+* **The service trusts `X-Forwarded-For` from `127.0.0.1`** (the Funnel proxy). A program running on the server itself that can reach `127.0.0.1:8765` could claim any client address and sidestep the per-address block; it still faces the per-name counter, the slow password check and the 12-character minimum. A Unix socket does not fix this: uvicorn then either ignores the address entirely or trusts the client's own leftmost `X-Forwarded-For` entry. Keep the `/api/ip` checks from docs/01 (a forged `1.2.3.4` and a forged `garbage`) and repeat them after a Tailscale upgrade. A header that holds no usable address at all puts the request in one shared "invalid-address" bucket (1.0.45) instead of skipping the per-address rules.
 * **The backend runs without `NoNewPrivileges` and `ProtectSystem`** because it calls `sudo garden-broker-user`. The sudoers rule and the script are tightly scoped (the system-id pattern is enforced in both).
 * **The broker accepts 32 connections**, and unauthenticated sockets count. A host on your LAN holding 32 of them stops controllers reconnecting; the valves keep working from their stored schedules and the backend uses a separate listener. A firewall limit is not reliable here because FreePBX rewrites the firewall at every boot.
 * **`noyyal-admin flash` uses the address the controller reports** and shows it with a y/N prompt; the update password is one-time and the image is signed.

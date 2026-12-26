@@ -46,14 +46,14 @@ def _env_float(name, default, low=0.0):
         v = float(os.environ.get(name, str(default)))
     except ValueError:
         return default
-    return default if v != v else max(low, v)     # NaN falls back to the default
+    return default if v != v or v in (float("inf"), float("-inf")) else max(low, v)     # NaN and infinity fall back to the default
 
 
 MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.44"
+VERSION = "1.0.45"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -134,9 +134,12 @@ unknown_name_log = logic.SampledLog(limit=20, window_sec=3600)
 _known_written = {}      # address key -> when it was last written to the database (limits writes)
 
 
+INVALID_ADDRESS = "invalid-address"     # see client_ip(): a forwarded header that holds no usable address
+
+
 def note_known_address(ip):
     """Remember that this address signed in or refreshed successfully (at most one write per hour)."""
-    if not ip:
+    if not ip or ip == INVALID_ADDRESS:      # the shared "no usable address" bucket is never a known address
         return
     key, now = logic.ip_key(ip), time.time()
     if now - _known_written.get(key, 0) < 3600:
@@ -152,7 +155,7 @@ def note_known_address(ip):
 
 
 def is_known_address(ip):
-    if not ip:
+    if not ip or ip == INVALID_ADDRESS:
         return False
     with db.connect() as con:
         return db.is_known_ip(con, logic.ip_key(ip), time.time(), KNOWN_IP_DAYS)
@@ -171,11 +174,17 @@ def client_ip(request: Request):
     peer address with the forwarded one, taking the rightmost untrusted entry, so a value the
     caller sends in their own X-Forwarded-For cannot hide their real address.
     With no usable address, per-IP rules are skipped rather than applied to the proxy, which
-    would block everyone at once."""
+    would block everyone at once.
+    One exception: when the request DOES carry an X-Forwarded-For header but what uvicorn took from it is not
+    an address at all (a proxy that mishandles it, or someone sending nonsense through it), the request
+    is not left without rules. All such requests share one bucket, INVALID_ADDRESS, which the usual
+    five-wrong-passwords block and the sign-in brakes apply to."""
     host = request.client.host if request.client else None
     try:
         addr = ipaddress.ip_address(host)
     except (ValueError, TypeError):
+        if host and "x-forwarded-for" in request.headers:
+            return INVALID_ADDRESS
         return None
     return None if addr.is_loopback else str(addr)
 
@@ -1015,13 +1024,16 @@ def login(body: LoginIn, request: Request):
     raise HTTPException(401, "Wrong username or password")
 
 
+LATE_RETRY_MAX_SEC = 24 * 3600     # a lost refresh answer is forgiven this long after the token was used, no longer
+
+
 def _late_retry_ok(con, row, token_hash, now):
     """A phone whose refresh answer was lost retries whenever the app next calls the server: minutes or hours
     later, long after REFRESH_GRACE_SEC. That is told apart from a stolen copy by what happened to the chain
-    since: the token is forgiven only if it is the LAST one used up (nothing newer was used), the token it
+    since: within LATE_RETRY_MAX_SEC (24 hours) of its use, the token is forgiven only if it is the LAST one used up (nothing newer was used), the token it
     produced was never used (the chain still ends in an unused one), and it was never used twice before. Once
     anyone uses a second token of the chain, or the same one twice, an old token is caught as before."""
-    if row["retried"]:
+    if row["retried"] or now - row["rotated_at"] > LATE_RETRY_MAX_SEC:
         return False
     fam = row["family"] or token_hash
     if con.execute("SELECT 1 FROM refresh_tokens WHERE family=? AND rotated_at>=? AND token_hash!=? LIMIT 1",
@@ -1047,8 +1059,8 @@ def refresh(body: RefreshIn, request: Request):
         # tokens out of the user's 20 slots, so this is limited per user (a wrong token never gets here).
         if not refresh_limiter.allow(row["user_id"]):
             raise HTTPException(429, "Too many refreshes. Wait a moment")
-        if (row["rotated_at"] and now - row["rotated_at"] > REFRESH_GRACE_SEC
-                and not _late_retry_ok(con, row, token_hash, now)):
+        late = bool(row["rotated_at"]) and now - row["rotated_at"] > REFRESH_GRACE_SEC
+        if late and not _late_retry_ok(con, row, token_hash, now):
             # A token that was already used up is being used again, after the short grace period. Either a
             # copy was taken, or this phone is replaying an old one: end this chain. The thief and the phone
             # both lose it (the owner just signs in again); other phones' chains are not touched.
@@ -1088,7 +1100,8 @@ def refresh(body: RefreshIn, request: Request):
     if reused is not None:      # (the deletion above is committed by leaving the block normally)
         audit(reused, "token_reuse")
         raise HTTPException(401, "Session expired")
-    note_known_address(client_ip(request))
+    if not late:                # a forgiven late retry could be a copy: it must not earn a "known address" pass
+        note_known_address(client_ip(request))
     return tokens
 
 

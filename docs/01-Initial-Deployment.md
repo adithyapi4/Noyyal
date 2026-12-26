@@ -167,7 +167,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.44","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.45","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```
@@ -199,6 +199,7 @@ Test **from a phone on mobile data** (Wi-Fi off):
   curl -s $BASE/api/ip -H "authorization: Bearer $TOKEN"        # your phone's address and "ip_rules_active":true
   ```
   Then repeat the last call with `-H 'X-Forwarded-For: 1.2.3.4'` added: it must still show YOUR address, not 1.2.3.4 (if it shows 1.2.3.4, the proxy passes a client-supplied header through and address blocking could be dodged: stop, and fix the proxy setup before going on).
+  Then once more with `-H 'X-Forwarded-For: garbage'`: it must again show YOUR address. If it shows `"ip":"invalid-address"`, the proxy passed the header through without adding the real address: requests like that now share one bucket (still blocked after 5 wrong passwords), but address blocking cannot tell your phones apart, so fix the proxy setup.
   If it shows `"ip":null`, blocking by address cannot work (the per-account lockout still does). See docs/03, "IP blocking".
 * A forged forwarding header must not hide you: the same call with `-H 'X-Forwarded-For: 1.2.3.4'` must still show your real
   address, not `1.2.3.4`. **This is a pass/fail step: do it right after the first deployment.** If it shows the forged address, someone could

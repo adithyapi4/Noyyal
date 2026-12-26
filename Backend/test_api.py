@@ -121,6 +121,30 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(any(c in (403, 429) for c in codes[5:]), codes)   # the attacker's address is stopped
         self.assertEqual(self.login("admin").status_code, 200)  # the owner, from another address, is fine
 
+    def test_a_header_with_no_usable_address_shares_one_bucket(self):
+        # uvicorn put the client's own non-address "garbage" in place of the peer address
+        odd = TestClient(appmod.app, client=("garbage", 50000))
+        hdr = {"X-Forwarded-For": "garbage"}
+        codes = [odd.post("/api/login", json={"username": "admin", "password": "wrong password!!"}, headers=hdr).status_code
+                 for _ in range(7)]
+        self.assertTrue(any(c in (403, 429) for c in codes[5:]), codes)     # blocked like any other address
+        self.assertEqual(self.login("admin").status_code, 200)             # the owner, from a real address, is fine
+        tok, _ = self.auth("admin")
+        shown = TestClient(appmod.app, client=("garbage", 1)).get("/api/ip", headers={**tok, **hdr}).json()
+        self.assertEqual(shown["ip"], "invalid-address")
+        self.assertIs(shown["ip_rules_active"], True)
+
+    def test_the_invalid_address_bucket_is_never_a_known_address(self):
+        appmod.note_known_address("invalid-address")
+        self.assertFalse(appmod.is_known_address("invalid-address"))
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM login_ok_ips WHERE ip='invalid-address'").fetchone()[0], 0)
+
+    def test_a_request_without_the_header_still_has_no_address_rules(self):
+        tok, _ = self.auth("admin")
+        odd = TestClient(appmod.app, client=("garbage", 1))                       # a peer that is not an address, no header
+        self.assertIsNone(odd.get("/api/ip", headers=tok).json()["ip"])
+
     def test_old_access_token_dies_after_password_change(self):
         h, tokens = self.auth("alice")
         self.assertEqual(self.c.get("/api/me", headers=h).status_code, 200)
@@ -353,6 +377,37 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": r.json()["refresh_token"]}).status_code, 200)
         with db.connect() as con:
             self.assertNotIn("token_reuse", [x["action"] for x in con.execute("SELECT action FROM audit")])
+
+    def test_a_lost_answer_is_forgiven_for_a_day_not_for_days(self):
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)   # answer lost
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-? WHERE token_hash=?",
+                        (25 * 3600, appmod._sha256(rt)))
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
+        with db.connect() as con:
+            self.assertIn("token_reuse", [x["action"] for x in con.execute("SELECT action FROM audit")])
+
+    def test_a_forgiven_late_retry_is_not_recorded_as_a_known_address(self):
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        self.c.post("/api/refresh", json={"refresh_token": rt})
+        appmod._known_written.clear()
+        calls = []
+        real = appmod.note_known_address
+        appmod.note_known_address = lambda ip: calls.append(ip)
+        try:
+            with db.connect() as con:
+                con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-7200 WHERE token_hash=?", (appmod._sha256(rt),))
+            self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)   # forgiven
+            self.assertEqual(calls, [])
+            fresh = self.login("alice").json()["refresh_token"]      # a sign-in records its address too
+            calls.clear()
+            self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": fresh}).status_code, 200)  # an ordinary refresh
+            self.assertEqual(len(calls), 1)
+        finally:
+            appmod.note_known_address = real
 
     def test_a_late_retry_is_forgiven_only_once_and_then_a_copy_is_caught(self):
         _, mine = self.auth("alice")

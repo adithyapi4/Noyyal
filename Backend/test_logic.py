@@ -1862,7 +1862,7 @@ class Round31Tests(unittest.TestCase):
 
     def test_the_update_steps_copy_every_backend_file(self):
         doc = self._read("..", "docs", "03-Maintenance.md")
-        section = doc.split("**Updating from 1.0.43 to 1.0.44")[1].split("**Updating from 1.0.42")[0]
+        section = doc.split("**Updating from 1.0.44 to 1.0.45")[1].split("**Updating from 1.0.43")[0]
         self.assertIn("Get-ChildItem *.py", section)
         self.assertIn("sudo cp /tmp/*.py /opt/garden-backend/", section)
 
@@ -1873,6 +1873,74 @@ class Round31Tests(unittest.TestCase):
             text = self._read(*rel)
             for m in __import__("re").finditer(r"1\.0\.\d+", text.splitlines()[0]):
                 self.assertEqual(m.group(0), v, rel)
+
+
+class Round32Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_late_retry_has_a_window_and_earns_no_known_address(self):
+        src = self._read("app.py")
+        self.assertIn("LATE_RETRY_MAX_SEC = 24 * 3600", src)
+        helper = src.split("def _late_retry_ok(")[1].split('@app.post("/api/refresh")')[0]
+        self.assertIn("now - row[\"rotated_at\"] > LATE_RETRY_MAX_SEC", helper)
+        tail = src.split('@app.post("/api/refresh")')[1].split("@app.")[0]
+        self.assertIn("if not late:", tail)
+        self.assertLess(tail.index("if not late:"), tail.index("note_known_address("))
+
+    def test_a_forwarded_header_without_an_address_gets_a_shared_bucket(self):
+        src = self._read("app.py")
+        self.assertIn('INVALID_ADDRESS = "invalid-address"', src)
+        fn = src.split("def client_ip(request: Request):")[1].split("def no_address_count")[0]
+        self.assertIn('"x-forwarded-for" in request.headers', fn)
+        self.assertIn("return INVALID_ADDRESS", fn)
+        for name in ("def note_known_address(ip):", "def is_known_address(ip):"):
+            body = src.split(name)[1].split("\n\n\n")[0]
+            self.assertIn("INVALID_ADDRESS", body, name)
+
+    def test_the_client_ip_rule_in_isolation(self):
+        # the same logic as client_ip(), run on stand-in requests
+        import ipaddress
+        src = self._read("app.py")
+        fn = src[src.index("def client_ip(request: Request):"):src.index("def no_address_count")]
+        ns = {"ipaddress": ipaddress, "Request": object, "INVALID_ADDRESS": "invalid-address"}
+        exec(fn, ns)
+
+        class C:
+            def __init__(self, host): self.host = host
+
+        class R:
+            def __init__(self, host, headers):
+                self.client = C(host) if host is not None else None
+                self.headers = headers
+
+        f = ns["client_ip"]
+        self.assertEqual(f(R("203.0.113.5", {"x-forwarded-for": "203.0.113.5"})), "203.0.113.5")
+        self.assertEqual(f(R("2001:db8::1", {"x-forwarded-for": "2001:db8::1"})), "2001:db8::1")
+        self.assertIsNone(f(R("127.0.0.1", {})))                                   # the proxy itself, no header
+        self.assertIsNone(f(R("127.0.0.1", {"x-forwarded-for": "127.0.0.1"})))     # a loopback claim: no rules
+        self.assertEqual(f(R("garbage", {"x-forwarded-for": "garbage"})), "invalid-address")
+        self.assertIsNone(f(R("testclient", {})))                                  # no header: as before
+        self.assertIsNone(f(R(None, {"x-forwarded-for": "garbage"})))              # no peer at all
+
+    def test_the_firmware_refuses_a_ceiling_that_does_not_fit_16_bits(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("static_assert(HARD_CEILING_SEC <= 65535UL,", ino)
+        self.assertIn("uint16_t dur", ino)
+
+    def test_the_second_spoof_check_and_the_passphrase_are_documented(self):
+        self.assertIn("X-Forwarded-For: garbage", self._read("..", "docs", "01-Initial-Deployment.md"))
+        self.assertIn("genrsa -aes256", self._read("..", "docs", "07-Keys-and-Secrets.md"))
+
+    def test_floating_input_wording_is_exact(self):
+        doc = self._read("..", "docs", "03-Maintenance.md")
+        self.assertNotIn("left floating in this build", doc)
+        self.assertIn("With `RELAY_FLOAT_OFF 1` (the example config uses `0`)", doc)
 
 
 if __name__ == "__main__":

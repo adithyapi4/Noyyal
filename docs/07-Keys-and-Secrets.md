@@ -92,6 +92,8 @@ Network updates (docs/05) are protected by a signature, not by a shared password
 
 ```bash
 openssl genrsa -out private.key 2048                              # SECRET: signs firmware. Your PC only.
+# Optional, recommended if your PC is shared or its disk is not encrypted: protect the file with a passphrase instead
+#   openssl genrsa -aes256 -out private.key 2048     (every signing and every `openssl rsa -in private.key ...` then asks for it; keep it with the key's backups)
 openssl rsa -in private.key -outform PEM -pubout -out public.key  # not secret: pasted into sign_key.h
 ```
 

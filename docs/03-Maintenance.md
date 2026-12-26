@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.39","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.40","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -193,6 +193,22 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.39 to 1.0.40:** **backend, app and firmware.** Do the backend first; the app and firmware parts can follow in any order.
+1. Backend (copy on your PC, then on the server):
+   ```bash
+   scp Backend/app.py Backend/db.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ```
+   ```bash
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/db.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK`; the health check should show `"version":"1.0.40"`. The database gets one new column (`retried`) by itself at the start. If a test fails, keep the traceback and leave the service stopped.
+2. App: replace `lib/admin_screen.dart` and rebuild as in docs/02 (only a clearer message when "add system" gets no answer).
+3. Firmware: copy the new `garden_valve.ino` next to your own `device_config.h`, `server_key.h` and `sign_key.h`, build and flash (docs/05 or docs/06). Nothing changes in normal watering; the daily-budget clock is now also saved every 10 minutes, so a reset long after the last run no longer counts that run as recent.
+
 **Updating from 1.0.38 to 1.0.39:** **backend, app and firmware** (the firmware and app parts are edge cases; do them when convenient, in any order).
 1. Backend (copy on your PC, then on the server):
    ```bash

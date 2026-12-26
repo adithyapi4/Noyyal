@@ -314,6 +314,8 @@ class ApiTests(unittest.TestCase):
         other = self.login("alice").json()                       # a second phone
         rt = mine["refresh_token"]
         newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]
+        # the phone got its answer and used the new token, so the old one is now a stolen copy
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": newer}).status_code, 200)
         with db.connect() as con:
             con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(rt),))
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)   # the copy
@@ -322,6 +324,44 @@ class ApiTests(unittest.TestCase):
         with db.connect() as con:
             acts = [r["action"] for r in con.execute("SELECT action FROM audit")]
         self.assertIn("token_reuse", acts)
+
+    def test_a_lost_answer_retried_hours_later_is_not_theft(self):
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)   # answer lost
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-7200 WHERE token_hash=?", (appmod._sha256(rt),))
+        r = self.c.post("/api/refresh", json={"refresh_token": rt})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": r.json()["refresh_token"]}).status_code, 200)
+        with db.connect() as con:
+            self.assertNotIn("token_reuse", [x["action"] for x in con.execute("SELECT action FROM audit")])
+
+    def test_a_late_retry_is_forgiven_only_once_and_then_a_copy_is_caught(self):
+        _, mine = self.auth("alice")
+        rt = mine["refresh_token"]
+        self.c.post("/api/refresh", json={"refresh_token": rt})                                       # answer lost
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-7200 WHERE token_hash=?", (appmod._sha256(rt),))
+        late = self.c.post("/api/refresh", json={"refresh_token": rt})                                # the phone, hours later
+        self.assertEqual(late.status_code, 200)
+        # a copy of the same old token arriving later is not forgiven again: the chain ends
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-7200 WHERE token_hash=?", (appmod._sha256(rt),))
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": late.json()["refresh_token"]}).status_code, 401)
+        with db.connect() as con:
+            self.assertIn("token_reuse", [x["action"] for x in con.execute("SELECT action FROM audit")])
+
+    def test_an_older_token_is_not_forgiven_when_a_newer_one_was_used(self):
+        _, mine = self.auth("alice")
+        a = mine["refresh_token"]
+        b = self.c.post("/api/refresh", json={"refresh_token": a}).json()["refresh_token"]
+        c = self.c.post("/api/refresh", json={"refresh_token": b}).json()["refresh_token"]
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-7200 WHERE rotated_at>0")
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": a}).status_code, 401)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": c}).status_code, 401)
 
     def test_a_chain_cannot_outlive_the_session_limit(self):
         _, tokens = self.auth("alice")
@@ -355,6 +395,8 @@ class ApiTests(unittest.TestCase):
         _, mine = self.auth("alice")
         rt = mine["refresh_token"]
         newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()
+        # the phone got its answer and used the new token: the old one is now a stolen copy
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": newer["refresh_token"]}).status_code, 200)
         with db.connect() as con:
             con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(rt),))
         self.c.post("/api/refresh", json={"refresh_token": rt})                      # the replay

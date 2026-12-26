@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.40
+**Backend, app and firmware** (from the review of 1.0.39).
+* **A lost refresh answer no longer forces a new sign-in.** If the server rotated the token but the phone never got the answer, a retry later than 120 s was treated as theft: the whole chain was ended and `token_reuse` logged. A used token is now also forgiven late when it is the last one used up in its chain, the token it produced was never used, and it was never used twice before. Such a retry gets a fresh pair. If anyone has used a newer token, or the same one twice, the old token is caught as before and the chain ends. A copied old token can win only once, and the phone's next refresh then raises the `token_reuse` alarm. (Database: one new column `retried`, added by itself at start.)
+* **Firmware: the daily-budget clock is saved every 10 minutes** (RTC memory, no flash wear). After a crash or reset, the idle hours since the last run used to be lost, so an old run looked recent and could shorten or skip the next watering. At most about 10 minutes of downtime is still lost. A power cut still starts with an empty budget.
+* **App:** when "add system" gets no answer, the message now says the system may have been created and to look for it in the list and use "Rotate password".
+* Renamed a local variable in `login()` that shadowed the `valid_name()` function.
+* Looked at and left alone: the sign-in brakes can lock out the owner on a new address for up to 10-15 minutes (existing sessions and known addresses keep working; restart clears it); the admin-confirmation counter shared with "change my password"; admins acting on other admins (one admin only); a stop and restart between two heartbeats looks like one run; no certificate pinning.
+
 ## 1.0.39
 **Backend, app and firmware** (from the review of 1.0.38). Everything here is an edge case.
 * **App: a new system's password could be lost.** Adding a system reloaded the list before showing the one-time controller password, and leaving the screen during that reload skipped the dialog. The dialog now comes first, on the app's root navigator, and the list reloads afterwards. Rotating a password does the same.

@@ -1662,5 +1662,39 @@ class Round26Tests(unittest.TestCase):
         self.assertIn('#define FW_VERSION "%s"' % v, self._read("..", "Firmware", "garden_valve", "garden_valve.ino"))
 
 
+class Round27Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_budget_clock_is_saved_regularly(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("BUDGET_SAVE_MS", ino)
+        loop = ino.split("void loop()")[1]
+        self.assertIn("budgetSave();", loop.split("// 4. Heartbeat")[0])
+
+    def test_late_retry_rules_are_in_the_refresh_code(self):
+        src = self._read("app.py")
+        self.assertIn("def _late_retry_ok(", src)
+        self.assertIn('retried=1', src)
+        db_src = self._read("db.py")
+        self.assertIn("retried", db_src)
+        self.assertIn("ALTER TABLE refresh_tokens ADD COLUMN retried", db_src)
+
+    def test_login_no_longer_shadows_valid_name(self):
+        src = self._read("app.py")
+        self.assertNotIn("key, valid_name = ", src)
+
+    def test_the_add_system_timeout_hint(self):
+        dart = self._read("..", "App", "lib", "admin_screen.dart")
+        add = dart.split("Future<void> _add()")[1].split("Future<void> _rotate")[0]
+        self.assertIn("e.status == 0", add)
+        self.assertIn("Rotate password", add)
+
+
 if __name__ == "__main__":
     unittest.main()

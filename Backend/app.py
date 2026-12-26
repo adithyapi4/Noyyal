@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.39"
+VERSION = "1.0.40"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -924,7 +924,7 @@ def login(body: LoginIn, request: Request):
             if begun[0]:
                 throttle.refund(lock_key)
             raise
-    key, valid_name = logic.parse_username(body.username)
+    key, name_ok = logic.parse_username(body.username)
     if ip is None:
         with _no_address_lock:
             _no_address_total[0] += 1
@@ -945,12 +945,12 @@ def login(body: LoginIn, request: Request):
         # Same work as a real attempt, so a locked name cannot be told apart by speed.
         verify(body.password, logic.DUMMY_HASH)
         flood_failure()
-        log.warning("Login attempt for locked name %r from %s", name_for_log(key, valid_name, False), ip or "unknown address")
+        log.warning("Login attempt for locked name %r from %s", name_for_log(key, name_ok, False), ip or "unknown address")
         ip_failed(ipk)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     begun[0] = True
     row = None
-    if valid_name:
+    if name_ok:
         try:
             with db.connect() as con:
                 row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
@@ -975,7 +975,7 @@ def login(body: LoginIn, request: Request):
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
     # Wrong username or password (a made-up name is counted like a real one).
-    shown_in_log = name_for_log(key, valid_name, bool(row))
+    shown_in_log = name_for_log(key, name_ok, bool(row))
     throttle.fail(lock_key)
     if name_fails.reserve(key) and name_fails.is_full(key):    # the failure that fills it: say so once
         audit(shown_in_log[:64], "login_name_brake")
@@ -993,6 +993,22 @@ def login(body: LoginIn, request: Request):
     raise HTTPException(401, "Wrong username or password")
 
 
+def _late_retry_ok(con, row, token_hash, now):
+    """A phone whose refresh answer was lost retries whenever the app next calls the server: minutes or hours
+    later, long after REFRESH_GRACE_SEC. That is told apart from a stolen copy by what happened to the chain
+    since: the token is forgiven only if it is the LAST one used up (nothing newer was used), the token it
+    produced was never used (the chain still ends in an unused one), and it was never used twice before. Once
+    anyone uses a second token of the chain, or the same one twice, an old token is caught as before."""
+    if row["retried"]:
+        return False
+    fam = row["family"] or token_hash
+    if con.execute("SELECT 1 FROM refresh_tokens WHERE family=? AND rotated_at>=? AND token_hash!=? LIMIT 1",
+                   (fam, row["rotated_at"], token_hash)).fetchone():
+        return False
+    return con.execute("SELECT 1 FROM refresh_tokens WHERE family=? AND rotated_at=0 AND expires_at>? LIMIT 1",
+                       (fam, now)).fetchone() is not None
+
+
 @app.post("/api/refresh")
 def refresh(body: RefreshIn, request: Request):
     # Deliberately NOT blocked by the address block: a refresh token has 256 random bits (nothing to
@@ -1001,7 +1017,7 @@ def refresh(body: RefreshIn, request: Request):
     reused = None
     with db.connect() as con:
         now = time.time()
-        row = con.execute("SELECT user_id, expires_at, family, rotated_at, session_start "
+        row = con.execute("SELECT user_id, expires_at, family, rotated_at, session_start, retried "
                           "FROM refresh_tokens WHERE token_hash=?", (token_hash,)).fetchone()
         if not row or row["expires_at"] < now:
             raise HTTPException(401, "Session expired")
@@ -1009,7 +1025,8 @@ def refresh(body: RefreshIn, request: Request):
         # tokens out of the user's 20 slots, so this is limited per user (a wrong token never gets here).
         if not refresh_limiter.allow(row["user_id"]):
             raise HTTPException(429, "Too many refreshes. Wait a moment")
-        if row["rotated_at"] and now - row["rotated_at"] > REFRESH_GRACE_SEC:
+        if (row["rotated_at"] and now - row["rotated_at"] > REFRESH_GRACE_SEC
+                and not _late_retry_ok(con, row, token_hash, now)):
             # A token that was already used up is being used again, after the short grace period. Either a
             # copy was taken, or this phone is replaying an old one: end this chain. The thief and the phone
             # both lose it (the owner just signs in again); other phones' chains are not touched.
@@ -1035,8 +1052,9 @@ def refresh(body: RefreshIn, request: Request):
                 # or a copy. Whatever the FIRST use was given is retired now (it stays valid only for the
                 # grace period). So the two users cannot carry on side by side: whoever holds the retired one
                 # presents it later and is caught by the reuse check above, which ends the whole chain.
-                con.execute("UPDATE refresh_tokens SET rotated_at=? WHERE family=? AND rotated_at=0",
+                con.execute("UPDATE refresh_tokens SET rotated_at=?, retried=1 WHERE family=? AND rotated_at=0",
                             (int(now), row["family"] or token_hash))
+                con.execute("UPDATE refresh_tokens SET retried=1 WHERE token_hash=?", (token_hash,))
             try:
                 tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
                                       row["session_start"] or int(now))

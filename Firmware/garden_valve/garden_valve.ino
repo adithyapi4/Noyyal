@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.39"
+#define FW_VERSION "1.0.40"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -88,6 +88,7 @@ const uint32_t DAILY_WINDOW_SEC      = 86400;         // "per day" = any rolling
 const uint8_t  MAX_EVERY_DAYS      = 30;     // "every N days" schedules (keep in sync with MAX_EVERY in Backend/logic.py)
 const int      DEFAULT_TZ_MIN      = 330;    // India (UTC+5:30); also changeable via config "tzMin"
 const uint32_t HEARTBEAT_MS        = 30000;
+const uint32_t BUDGET_SAVE_MS      = 600000UL;   // the daily-budget clock is saved to RTC memory this often
 // ==========================================================
 
 static_assert(sizeof(SIGN_PUBKEY) >= 200,    // a real RSA public key in PEM form is far longer (about 270 to 1700)
@@ -1079,6 +1080,14 @@ void loop() {
   if (millis() - lastChk >= 500) {
     lastChk = millis();
     checkSchedules();
+  }
+
+  // 3b. Keep the saved budget clock current (RTC memory: no flash wear). Without this a reset long after the
+  // last run restarts the clock at that run's end, and the idle hours in between would not count.
+  static uint32_t lastBudgetSave = 0;
+  if (millis() - lastBudgetSave >= BUDGET_SAVE_MS) {
+    lastBudgetSave = millis();
+    budgetSave();
   }
 
   // 4. Heartbeat

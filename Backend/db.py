@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS refresh_tokens (
     expires_at INTEGER NOT NULL,
     family     TEXT    NOT NULL DEFAULT '',   -- one phone's chain of tokens (each refresh continues it)
     rotated_at INTEGER NOT NULL DEFAULT 0,    -- 0 = the current token of its chain; else when it was used up
-    session_start INTEGER NOT NULL DEFAULT 0  -- when the chain began (password sign-in): caps its total life
+    session_start INTEGER NOT NULL DEFAULT 0, -- when the chain began (password sign-in): caps its total life
+    retried    INTEGER NOT NULL DEFAULT 0     -- 1 = this token was used twice (or retired by a second use): never forgiven late
 );
 """
 
@@ -108,6 +109,9 @@ def migrate(con):
         con.execute("ALTER TABLE refresh_tokens ADD COLUMN session_start INTEGER NOT NULL DEFAULT 0")
         # tokens from an older version: each is its own chain, and its life counts from now
         con.execute("UPDATE refresh_tokens SET family=token_hash, session_start=?", (int(time.time()),))
+    rcols = [r["name"] for r in con.execute("PRAGMA table_info(refresh_tokens)")]
+    if rcols and "retried" not in rcols:
+        con.execute("ALTER TABLE refresh_tokens ADD COLUMN retried INTEGER NOT NULL DEFAULT 0")
     if rcols:
         con.execute("CREATE INDEX IF NOT EXISTS refresh_family ON refresh_tokens(family)")
 

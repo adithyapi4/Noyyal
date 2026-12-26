@@ -87,7 +87,11 @@ class _SystemsTabState extends State<_SystemsTab> {
       }
       if (mounted) await _load();
     } on ApiException catch (e) {
-      if (mounted) _snack(context, e.message);
+      // No answer at all: the server may still have finished, and then the password was never shown.
+      final hint = e.status == 0
+          ? ' The system may have been created anyway: check the list, and if it is there use "Rotate password" to get its password.'
+          : '';
+      if (mounted) _snack(context, e.message + hint);
     } catch (_) {
       if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {

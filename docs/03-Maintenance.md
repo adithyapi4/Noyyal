@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.47","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.48","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -127,7 +127,7 @@ These keep other users and programs on the same server (for example FreePBX) awa
    sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock   # install exactly those
    sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock
    ```
-   Keep `requirements.lock` with your backup. Update the libraries on purpose now and then: delete the lock, run `garden-make-lock` again, run the tests (docs/01 step 2), then `pip-audit`.
+   The very first lock is trust on first use (it is built from what the index serves that day, docs/01); for a stricter start build it on a clean computer you trust. Keep `requirements.lock` with your backup. Update the libraries on purpose now and then: delete the lock, run `garden-make-lock` again, run the tests (docs/01 step 2), then `pip-audit`.
    Keep a copy of the exact `espota.py` you use (docs/05) alongside it.
 4. **Strong password hashes.** New passwords are stored with scrypt N=2^15, r=8, p=3 (32 MiB). Hashes made by older versions still work and are replaced by a
    new one the next time that user signs in.
@@ -170,8 +170,8 @@ sudo find /var/lib/garden -maxdepth 1 -name 'backup-*.db' -mtime +30 -delete
 A simple full backup into one archive (store it OFF this server, it contains secrets, so keep it private or encrypt it):
 
 ```bash
-sudo sh -c 'umask 077; tar czf ~/noyyal-backup-$(date +%F).tar.gz /var/lib/garden/backup-*.db /etc/garden /etc/mosquitto/passwd /etc/mosquitto/passwd-backend /etc/mosquitto/acl /etc/mosquitto/acl-backend /etc/mosquitto/conf.d/garden.conf /etc/mosquitto/certs'
-sudo chown $USER ~/noyyal-backup-*.tar.gz
+sudo sh -c "umask 077; tar czf /home/$USER/noyyal-backup-\$(date +%F).tar.gz /var/lib/garden/backup-*.db /etc/garden /etc/mosquitto/passwd /etc/mosquitto/passwd-backend /etc/mosquitto/acl /etc/mosquitto/acl-backend /etc/mosquitto/conf.d/garden.conf /etc/mosquitto/certs"
+sudo chown $USER /home/$USER/noyyal-backup-*.tar.gz
 ```
 
 Restore: install as in docs/01, stop the backend (`sudo systemctl stop garden-backend`), put the files back, make sure
@@ -190,7 +190,7 @@ sudo systemctl stop garden-backend
 sudo cp ~/Backend-new/deploy/garden-backend.service /etc/systemd/system/ && sudo systemctl daemon-reload   # unit settings change between versions
 sudo cp -r ~/Backend-new/* /opt/garden-backend/
 sudo /opt/garden-backend/venv/bin/pip install --upgrade pip
-sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirements.txt       # or: --require-hashes -r requirements.lock (see Server hardening, item 3)
+sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock   # the locked set; if requirements.txt changed, redo garden-make-lock first (Server hardening, item 3)
 sudo chown -R root:root /opt/garden-backend
 cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
 sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.47 to 1.0.48:** **backend, and an app rebuild** (the app shows a Start that was not needed as a neutral "Already watering"; an old app still shows the right text, in the error colour). The firmware changes only its version number. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.48\Backend`. The health check should show `"version":"1.0.48"`.
 **Updating from 1.0.46 to 1.0.47:** **backend only** (the firmware and the app only change their version number; there is nothing to flash or rebuild). Same steps as the next section below ("Updating from 1.0.45 to 1.0.46"), with the folder `Noyyal-1.0.47\Backend`. The health check should show `"version":"1.0.47"`.
 **Updating from 1.0.45 to 1.0.46 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend, and a firmware flash for the save hardening.** No app rebuild. The backend part (deleting an online system no longer restores its schedules) matters most and can go first. The firmware part makes a failed save to flash visible and retried, and keeps a copy of the previous file; flash it when you are next at the controllers (docs/05 or docs/06), then run the two new checks in docs/08.
 1. Copy all the backend files (PowerShell on your PC; adjust the folder to where you unzipped):
@@ -698,6 +699,9 @@ Things that were looked at, understood and deliberately left as they are, with t
 
 **Other services on the same computer**
 * **Loopback-only is not a wall against a compromised local service.** The backend (port 8765) and the broker's local listener only accept connections from the same computer, so nothing outside can reach them directly, but a service on that computer that gets taken over can. FreePBX (a large, frequently attacked web application) is the realistic example. Keep FreePBX's web and SIP ports off the public internet (or in a container or on another machine), keep it updated, and treat the garden backend as only as safe as the rest of that server. The sign-in brakes, the admin confirmation and the controller's own limits still apply to anything that reaches the API.
+
+**Signing out**
+* **Logout without a connection is local only.** The app forgets its session at once, but if the server cannot be reached the refresh token stays valid there (up to 90 days after the password sign-in). To end it for real, use "sign everyone out" in docs/07 (delete the `refresh_tokens` rows), or reset the user's password.
 
 **Watering safety**
 * **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.

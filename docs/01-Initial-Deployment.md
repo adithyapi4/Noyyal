@@ -36,12 +36,16 @@ sudo chown -R root:root /opt/garden-backend
 
 The `chown` line stops the service from being able to change its own code.
 
+**Be honest about this first install:** the line above downloads whatever the package index serves right now, without hashes, and the lock below is then built from what was downloaded. So the first lock is *trust on first use*: it protects every later install and update, not this one. For more, build the lock once on a clean computer you trust (same Python version and platform) and copy `requirements.lock` to the server before installing, so that even the first install is checked.
+
 **Do not skip this step.** Pin every dependency by hash, so a tampered or substituted package is refused (hashes depend on your Python and platform, so they cannot ship with the zip):
 
 ```bash
 sudo /opt/garden-backend/deploy/garden-make-lock          # writes /opt/garden-backend/requirements.lock
 sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock
 ```
+
+From now on, installs and updates use the lock: `pip install --require-hashes -r requirements.lock` (docs/03 does the same). `pip`, `pip-audit` and `httpx` in the commands here are installed unpinned, as root, into the same environment; they are tools for the checks and are not used by the service. If you want to be strict, install them only when you run the checks and remove them afterwards (`pip uninstall httpx pip-audit`).
 
 Check the libraries for known problems: `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock`.
 
@@ -166,7 +170,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.47","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.48","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

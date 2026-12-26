@@ -1,4 +1,4 @@
-# Firmware (Noyyal 1.0.47)
+# Firmware (Noyyal 1.0.48)
 
 Open `garden_valve/garden_valve.ino` in the Arduino IDE (the folder name must stay `garden_valve`).
 Before it compiles you must:

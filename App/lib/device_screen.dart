@@ -429,6 +429,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final (IconData icon, Color color) = switch (c.status) {
       'confirmed' => (Icons.check_circle_outline, cs.primary),
       'sent' => (Icons.hourglass_top, cs.outline),
+      'noop' => (Icons.info_outline, cs.outline),     // e.g. a Start while it was already watering
       _ => (Icons.error_outline, cs.error),
     };
     return Padding(

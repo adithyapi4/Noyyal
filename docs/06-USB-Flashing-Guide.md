@@ -59,6 +59,8 @@ Your own settings are in a file of their own, so that an update of the project c
 * In `garden_valve.ino`: `DEFAULT_MAX_RUN_SEC`: maximum water time used until the server sends one (default 900 s). The admin changes the real one in the app.
 * In `garden_valve.ino`: `DEFAULT_MAX_DAILY_SEC`: the daily water limit the controller uses until the server sends one (default 3 hours). The admin changes the real one in the app.
 
+**Flyback diode (relay-module builds too).** A solenoid valve is a coil: when the relay opens, the coil kicks back a voltage spike that arcs the relay contacts and can reset the controller (a reset right as the valve opens or closes is the typical sign). Put a **1N4007 diode across the valve's two wires, stripe (cathode) to the +12 V side**. This assumes a 12 V DC valve; with an AC valve use an RC snubber instead. It costs almost nothing and is not optional.
+
 **Relay off state (read this once).** With `RELAY_FLOAT_OFF 1` the controller does not drive the pin when the valve is "off": it lets it float and relies on the relay module
 to hold itself off. That only works if the module has its own pull-up on the input. Many cheap boards (a small PNP transistor instead of an optocoupler) have none, and then
 the "off" level is undefined: noise, humidity or Wi-Fi bursts can make the relay chatter or stay in. To check a module: power it from its 5 V, disconnect the signal wire and
@@ -70,7 +72,7 @@ the transistor inverts the logic, so the old firmware settings on the new wiring
 Whatever you use, **the relay must be silent when off:** after Stop, listen for a minute, and see the soak test in docs/08 section A2.
 
 **An independent cutoff is strongly recommended** (README, "How it keeps the water under control", and docs/03 "Independent cutoff").
-* `FW_VERSION`: shown in the app. Currently `"1.0.47"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.48"`.
 
 ## 3b. Driving the relay properly (recommended for every new build)
 
@@ -111,7 +113,7 @@ Either way, run the silent-when-off tests in docs/08 section A2 before the valve
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.47`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.48`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

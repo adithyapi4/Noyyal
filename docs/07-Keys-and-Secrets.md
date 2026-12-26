@@ -27,7 +27,7 @@ openssl rand -hex 32          # put in /etc/garden/backend.env as GARDEN_JWT_SEC
 ```
 
 It signs the short-lived (30 minute) access tokens. Changing it makes every current access token invalid; the app quietly gets
-a new one with its refresh token, so people usually notice nothing. Refresh tokens also die by themselves: 90 days after the password sign-in at the latest, and a used-up token being presented again ends that phone's session and shows up in the activity log as "token reuse". (A phone whose answer was lost and which retries only after more than 2 minutes can cause one too: it simply signs in again.) **To sign everyone out for real**, also clear the stored refresh tokens:
+a new one with its refresh token, so people usually notice nothing. Refresh tokens also die by themselves: 90 days after the password sign-in at the latest, and a used-up token being presented again ends that phone's session and shows up in the activity log as "token reuse". (A phone whose answer was lost and which retries only after more than 24 hours can cause one too: it simply signs in again. A retry within 24 hours is forgiven if the phone has not used its new token yet.) **To sign everyone out for real**, also clear the stored refresh tokens:
 
 ```bash
 sudo -u garden sqlite3 /var/lib/garden/garden.db "DELETE FROM refresh_tokens;"
@@ -150,5 +150,5 @@ a password manager plus an encrypted USB stick). It is not needed on the server.
 ## 8. What never to share or commit
 
 `backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, `private.key` (firmware signing), your `device_config.h` (it holds `SETUP_AP_PASSWORD`), any database backup
-(it contains password hashes and the activity log). The project's `.gitignore` already lists `device_config.h`, `server_key.h`, `sign_key.h`, `*.key`, `*.pem`, `*.signed`, `*.env`,
+(it contains password hashes and the activity log). The project's `.gitignore` already lists `device_config.h`, `server_key.h`, `sign_key.h`, `*.key`, `*.pem`, `*.signed`, `backend.env`,
 `*service-account*.json` and the database files; if you add the Flutter project to git, also ignore `key.properties` and `*.jks`.

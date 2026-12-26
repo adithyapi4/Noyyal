@@ -526,8 +526,8 @@ def command_view(entry, now):
             status, msg = "sent", "Sent. Waiting for the controller to confirm…"
     elif not entry["ok"] and entry["action"] == "on" and entry.get("reason") == "already_on":
         # Two Starts crossed (two people, or an API client): the first one worked, so this is not a failure.
-        status = "confirmed"
-        msg = "Confirmed by the controller: valve was already open."
+        status = "noop"                 # neither a failure nor a success: the valve was open already
+        msg = "Already watering: your Start was not needed."
     elif entry["ok"]:
         status = "confirmed"
         if entry["action"] == "on":
@@ -624,6 +624,9 @@ def audit_line(row, now):
     elif a == "login_name_brake":
         kind, text = "security", (f"Many failed sign-ins for the name {who}: only known addresses may "
                                   "try it for a while")
+    elif a == "valve_log_suppressed":
+        kind, text = "security", (f"{d.get('count', '?')} more {'Start' if d.get('op') == 'on' else 'Stop'} "
+                                  "commands were not listed individually (flood protection; they were carried out)")
     elif a == "login_failed_suppressed":
         kind, text = "security", (f"{d.get('count', '?')} more failed sign-ins for unknown user names "
                                   "were not listed individually (flood protection)")

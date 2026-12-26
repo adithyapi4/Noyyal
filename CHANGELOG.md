@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.48
+**Backend, app (one line) and documentation** (from the review of 1.0.47). Firmware: version number only.
+* **A flood of Stops can no longer use up the Start history, or the reverse.** The 1.0.47 limit of 120 `valve_command` log lines an hour per system is now 60 for Starts and 60 for Stops, counted separately. Past the limit the commands are still carried out and only the log lines are left out, and one summary line ("N more Start/Stop commands were not listed individually") is written when the hour ends or at the next cleanup. Stop is still never limited or delayed.
+* **A Start that was not needed is no longer a green "Confirmed".** It has its own status, `noop`, with the text "Already watering: your Start was not needed." The app shows it with a neutral icon (a one-line change); an older app shows the same text in the error colour.
+* **Docs:** docs/06 has the flyback diode for relay-module builds (1N4007 across the valve, stripe to +12 V); docs/04 is back in step with the code (limits 7200 s and 21600 s, `admin_password` on create-system and delete-user, `every` and `anchor` in the schedule, `relayOps`, `rst`, `heap`, `maxBlock` and the ack reasons `too_short`, `too_soon`, `no_key`, `restarting`, the `noop` status, the current health version); docs/07 says 24 hours for a lost refresh answer and that `.gitignore` lists `backend.env`; the backup command in docs/03 uses an explicit home path; docs/01 and docs/03 say that the first lock is trust on first use, that the unpinned tools are not part of the service, and the update steps install from the lock by default; known limits describe a logout without a connection.
+* Looked at and left alone: nothing queued for a logout that cannot reach the server (more state for a rare case).
+
 ## 1.0.47
 **Backend and documentation** (from the review of 1.0.46). No app change; the firmware changes only its version number.
 * **Test fix:** the 1.0.46 tests of the delete fix used a test double whose `retiring` set was a bare mock, so they could not work. The double now has a real set (and `retire_device` fills it). The product code was already correct.

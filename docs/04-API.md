@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.47)
+# 4. API reference (Noyyal 1.0.48)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -43,11 +43,11 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
     "max_daily_sec": 10800,
     "tz_min": 330,
     "catch_up": false,
-    "schedules": [ {"en": true, "days": 127, "h": 6, "m": 0, "dur": 600} ]
+    "schedules": [ {"en": true, "days": 127, "h": 6, "m": 0, "dur": 600, "every": 0, "anchor": 0} ]
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.47", "time_ok": true, "reported_at": 1790000000.5,
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.48", "time_ok": true, "reported_at": 1790000000.5,
     "relay_ops": 14, "reset_reason": "power_on"
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
@@ -64,7 +64,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   `source`: why it is on: `manual`, `schedule`, `catchup`. `last`: why it last closed: `timeout`, `manual_off`, `boot`, `ota`...
   `config_applied`: the controller has confirmed the latest `config.version`.
   `daily_left_sec`: water still allowed in the next 24 hours (`config.max_daily_sec` minus what the controller used), or `null` if not reported.
-* `command` (or `null`): the most recent Start/Stop for 10 minutes. `status` is `sent` (waiting), `confirmed`, `rejected`
+* `command` (or `null`): the most recent Start/Stop for 10 minutes. `status` is `sent` (waiting), `confirmed`, `noop` (a Start that was not needed because the valve was already open), `rejected`
   or `no_response` (nothing after 20 s).
 
 ## Sign-in and session
@@ -83,7 +83,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 |---|---|---|---|
 | `GET /api/devices` | any | | list of systems the caller can see |
 | `GET /api/devices/{id}` | any | | one system |
-| `POST /api/devices` | admin | `{"name"}` | 201, the system plus `"credentials":{"device_id","password"}` (**shown once**) |
+| `POST /api/devices` | admin | `{"admin_password","name"}` (the admin's **own** password, as above) | 201, the system plus `"credentials":{"device_id","password"}` (**shown once**) |
 | `POST /api/devices/{id}/rotate-password` | admin | `{"admin_password"}` (the admin's **own** password: wrong 403, missing 422) | `{"device_id","password"}` (new controller password; old one stops working) |
 | `DELETE /api/devices/{id}` | admin | `{"admin_password"}` (own password, as above; a JSON body on DELETE) | 204. Stops the valve, wipes its schedules, removes its broker login and retained messages. 502 if the login could not be removed (the system is already gone then; the message says the `garden-broker-user del` command to run) |
 | `POST /api/devices/{id}/valve` | any | `{"action":"on"\|"off","duration_sec"?}` | `{"sent":true,"command":{...},"command_id":"a1b2c3d4"}` |
@@ -96,7 +96,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 system's `max_run_sec` (default duration when omitted: 600 s, or the maximum if that is lower). `off` is always accepted.
 A 200 means "sent", not "done": watch `command.status`. If the controller's daily limit is used up it answers `rejected` (reason `daily_limit`).
 
-**Config rules.** `max_run_sec` 10 to 14400; `max_daily_sec` 60 to 86400 (default 10800 = 3 h); at most 3 schedules;
+**Config rules.** `max_run_sec` 10 to 7200 (2 h; default 900); `max_daily_sec` 60 to 21600 (6 h; default 10800 = 3 h); at most 3 schedules;
 enabled schedules must not overlap, and for every run: its own length plus the runs that ended in the 24 hours before its start (across midnight and the end of the week) must add up to no more than `max_daily_sec`. This is what the controller does, so a refused plan is one it would have cut short; each `{"en","days","h","m","dur"}` with `dur` at most
 `max_run_sec`; an enabled schedule needs at least one day; `tz_min` -720 to 840 (India = 330). A `schedules` list replaces
 the whole list. Enabled schedules must not overlap (same start, or one still running when the next starts, also across midnight and the
@@ -110,7 +110,7 @@ opaque numbers. Reading, checking and writing happen in one database transaction
 |---|---|---|
 | `GET /api/users` | | `[{"id","username","is_admin","device_ids":[...]}]` (admins show an empty list: they see everything) |
 | `POST /api/users` | `{"admin_password","username","password"}` (the admin's **own** current password is required: wrong 403, counted like a failed password change; username 3 to 32 of `a-z 0-9 . _ -`, password min 12) | 201, the user (regular user, no systems). Admins are created with `noyyal-admin create-user --admin` |
-| `DELETE /api/users/{id}` | | 204 (you cannot delete yourself) |
+| `DELETE /api/users/{id}` | admin | `{"admin_password"}` (own password; a JSON body on DELETE) | 204 (you cannot delete yourself) |
 | `PUT /api/users/{id}/devices` | `{"admin_password","device_ids":["g..."]}` (own password required, as above) | the user. Replaces the list of systems they can see |
 | `PUT /api/users/{id}/password` | `{"admin_password","new_password"}`: the admin's **own** current password is required (wrong: 403, counted like a failed password change). 400 for your own id (use `/api/me/password`) | 204. Signs that user out everywhere |
 
@@ -128,7 +128,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin (`limit` 1 to 500; `before` 0 or more; other values: 422) | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.46","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.48","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session
@@ -153,9 +153,9 @@ and **read** only `cmd`, `config`. The backend (`backend` login) can do everythi
 | Topic | Direction | Content |
 |---|---|---|
 | `cmd` | to controller, never retained | `{"cmd":"on","duration":600,"id":"a1b2c3d4","exp":1790000030}`, `{"cmd":"off","id":"..."}`, `{"cmd":"status"}`, `{"cmd":"ota","id":"...","exp":...,"pw":"<one-time password>","win":300}`. A Start without `exp` or `duration`, with a past `exp`, or while the controller has no clock is refused. `ota` opens a network-update window (docs/05); only the backend can send it |
-| `ack` | from controller | `{"id","cmd","ok":true\|false,"reason":"","valve":"on"\|"off"}`. `reason` when `ok` is false: `expired`, `no_time`, `already_on`, `bad`, `daily_limit` (Start refused, nothing left today), `valve_on` (`ota` refused while watering). `already_off` on an `ok` Stop |
-| `config` | to controller, retained | `{"ver":4,"maxRunSec":900,"maxDailySec":10800,"tzMin":330,"catchUp":false,"schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600}]}` |
-| `state` | from controller, retained | `{"valve","src","remainingSec","last","maxRunSec","dailyLeftSec","cfgVer","timeOk","ts","rssi","uptime","fw","ip"}` |
+| `ack` | from controller | `{"id","cmd","ok":true\|false,"reason":"","valve":"on"\|"off"}`. `reason` when `ok` is false: `expired`, `no_time`, `already_on`, `bad`, `daily_limit` (Start refused, nothing left today), `valve_on` (`ota` refused while watering), `too_short` (a duration below the minimum), `too_soon` (a Start right after a close), `no_key` (`ota` refused: the controller cannot read its signing key), `restarting` (`ota`: a window was already used since start-up; the controller restarts and must be asked again). `already_off` on an `ok` Stop |
+| `config` | to controller, retained | `{"ver":4,"maxRunSec":900,"maxDailySec":10800,"tzMin":330,"catchUp":false,"schedules":[{"en":true,"days":127,"h":6,"m":0,"dur":600,"every":0,"anchor":0}]}` |
+| `state` | from controller, retained | `{"valve","src","remainingSec","last","maxRunSec","dailyLeftSec","cfgVer","timeOk","ts","rssi","uptime","fw","ip","relayOps","rst","heap","maxBlock"}`; `relayOps` counts the firmware's own relay changes since start (the relay clicking while it stands still means the firmware is not doing it), `rst` is the last restart reason, `heap` and `maxBlock` the free memory (a slow fall over days means a leak) |
 | `online` | from controller, retained | `online` / `offline` (the last-will message) |
 
 The backend discards any `state` or `ack` message that is malformed (wrong types, out-of-range numbers, unknown id).

@@ -129,7 +129,7 @@ class DeviceStatus {
 class CommandInfo {
   CommandInfo({required this.status, required this.message});
 
-  /// sent | confirmed | rejected | no_response
+  /// sent | confirmed | noop | rejected | no_response
   final String status;
   final String message;
 

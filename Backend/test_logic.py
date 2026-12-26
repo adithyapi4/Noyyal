@@ -2010,8 +2010,8 @@ class Round34Tests(unittest.TestCase):
     def test_a_crossed_second_start_is_shown_as_confirmed(self):
         e = {"id": "a", "action": "on", "sent_at": 100.0, "ok": False, "reason": "already_on"}
         v = logic.command_view(e, 101.0)
-        self.assertEqual(v["status"], "confirmed")
-        self.assertIn("already open", v["message"])
+        self.assertEqual(v["status"], "noop")
+        self.assertIn("not needed", v["message"])
 
     def test_other_refusals_stay_refusals(self):
         for reason in ("expired", "daily_limit", "valve_on", "bad"):
@@ -2023,8 +2023,8 @@ class Round34Tests(unittest.TestCase):
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")
         with open(path, encoding="utf-8") as f:
             src = f.read()
-        self.assertIn("_valve_audit_allowed(dev_id)", src)
-        self.assertIn("VALVE_AUDIT_PER_HOUR = 120", src)
+        self.assertIn("_valve_audit_allowed(dev_id, body.action)", src)
+        self.assertIn("VALVE_AUDIT_PER_HOUR = 60", src)
 
     def test_fake_bridge_has_a_real_retiring_set(self):
         import os
@@ -2032,6 +2032,32 @@ class Round34Tests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             src = f.read()
         self.assertIn("b.retiring = set()", src)
+
+
+class Round35Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_docs_limits_match_the_code(self):
+        doc = self._read("..", "docs", "04-API.md")
+        self.assertIn(f"`max_run_sec` 10 to {logic.HARD_CEILING_SEC}", doc)
+        self.assertIn(f"`max_daily_sec` 60 to {logic.MAX_MAX_DAILY_SEC}", doc)
+
+    def test_suppressed_valve_lines_are_described_in_words(self):
+        row = {"id": 1, "ts": 1000, "actor": "system", "action": "valve_log_suppressed",
+               "device_id": "g1", "device_name": "Lawn", "command_id": None, "result": None,
+               "detail": {"op": "off", "count": 7}}
+        text = logic.audit_line(row, 1001)["text"]
+        self.assertIn("7", text)
+        self.assertIn("Stop", text)
+
+    def test_noop_is_in_the_api_docs(self):
+        self.assertIn("`noop`", self._read("..", "docs", "04-API.md"))
 
 
 if __name__ == "__main__":

@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.47"
+VERSION = "1.0.48"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -669,23 +669,37 @@ bridge.on_ack = _audit_ack
 _fw_audited = {}    # system id -> when the activity log last got a "firmware changed" line for it
 
 
-VALVE_AUDIT_PER_HOUR = 120      # activity-log lines for valve commands, per system per hour
-_valve_audited = {}             # system id -> (start of the hour window, lines written in it)
+VALVE_AUDIT_PER_HOUR = 60       # activity-log lines per system per hour, for Starts and for Stops separately
+_valve_audited = {}             # (system id, "on"/"off") -> [start of the hour window, lines written, lines left out]
 
 
-def _valve_audit_allowed(dev):
-    """A looping client may not push real history out of the log: past this many lines an hour for one system
-    the commands are still carried out, only the extra log lines are left out."""
+def _valve_audit_flush(dev=None, op=None, entry=None):
+    """Say once how many command lines were left out (a flood must leave a trace)."""
+    items = [((dev, op), entry)] if entry is not None else list(_valve_audited.items())
+    for (d, o), e in items:
+        if e[2]:
+            audit("system", "valve_log_suppressed", d, op=o, count=e[2])
+            e[2] = 0
+
+
+def _valve_audit_allowed(dev, op):
+    """A looping client may not push real history out of the log. Starts and Stops have a quota each (so a flood of
+    one cannot hide the other); past it the commands are still carried out, only the log lines are left out,
+    and one summary line says how many."""
     now = time.monotonic()
-    start, n = _valve_audited.get(dev, (now, 0))
-    if now - start >= 3600:
-        start, n = now, 0
-    if n >= VALVE_AUDIT_PER_HOUR:
+    key = (dev, "on" if op == "on" else "off")
+    e = _valve_audited.get(key)
+    if e is None:
+        if len(_valve_audited) > 2000:
+            _valve_audited.clear()
+        e = _valve_audited[key] = [now, 0, 0]
+    if now - e[0] >= 3600:
+        _valve_audit_flush(key[0], key[1], e)
+        e[0], e[1] = now, 0
+    if e[1] >= VALVE_AUDIT_PER_HOUR:
+        e[2] += 1
         return False
-    if len(_valve_audited) > 2000:
-        _valve_audited.clear()
-        start, n = now, 0
-    _valve_audited[dev] = (start, n + 1)
+    e[1] += 1
     return True
 
 
@@ -743,6 +757,7 @@ def _purge_audit():
             db.purge_blocked_ips(con, time.time())
     except Exception:
         log.exception("Could not remove old activity log lines")
+    _valve_audit_flush()
     n = unknown_name_log.flush()
     if n:
         audit("system", "login_failed_suppressed", count=n)
@@ -1342,7 +1357,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
             if len(_stop_audited) > 2000:
                 _stop_audited.clear()
             _stop_audited[dev_id] = time.monotonic()
-        if _valve_audit_allowed(dev_id):
+        if _valve_audit_allowed(dev_id, body.action):
             audit(user["username"], "valve_command", dev_id, command_id=cid,
                   op=body.action, duration=duration)
     if not bridge.send_command(dev_id, payload):

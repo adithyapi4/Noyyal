@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.37"
+VERSION = "1.0.38"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -730,6 +730,7 @@ app = FastAPI(
 async def _no_store(request, call_next):
     """Tokens, a controller's password and the activity log must never be kept by a cache or a proxy."""
     response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -1313,6 +1314,13 @@ def put_config(dev_id: str, body: ConfigIn, request: Request, user=Depends(curre
             if body.schedules is None:     # the change itself is fine, but an existing schedule no longer fits
                 raise HTTPException(422, f"Not saved: {exc}. Change that schedule first, then try again")
             raise HTTPException(422, str(exc))
+        if (name == old["name"] and clean["max_run_sec"] == old["max_run_sec"]
+                and clean["max_daily_sec"] == old["max_daily_sec"] and clean["tz_min"] == old["tz_min"]
+                and bool(catch_up) == bool(old["catch_up"])
+                and json.dumps(clean["schedules"]) == old["schedules"]):
+            # Nothing would change. A new version would be published anyway, and the controller rewrites its flash
+            # file for every version: an empty or unchanged save must cost nothing.
+            return device_view(old, user)
         con.execute(
             "UPDATE devices SET name=?, max_run_sec=?, max_daily_sec=?, tz_min=?, schedules=?, catch_up=?, "
             "cfg_ver=? WHERE id=?",

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.37","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.38","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -193,6 +193,23 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.37 to 1.0.38:** **backend only.** No app rebuild and no flash.
+1. Copy the files (on your PC):
+   ```bash
+   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ```
+2. On the server:
+   ```bash
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK`; the health check should show `"version":"1.0.38"`. If a test fails, keep the traceback and leave the service stopped.
+3. Check the headers: `curl -sI http://127.0.0.1:8765/api/health | grep -i nosniff` prints `x-content-type-options: nosniff`.
+4. Check the no-change save: open a system in the app and press Save without changing anything (or save the same maximum water time again). The "Settings version" line of `noyyal-admin status <id>` (what the controller last applied; `status` prints it from 1.0.38) does not move, and Activity gets no "settings changed" line.
+
 **Updating from 1.0.36 to 1.0.37:** **backend and firmware** (no app rebuild).
 1. Backend (on the server):
    ```bash

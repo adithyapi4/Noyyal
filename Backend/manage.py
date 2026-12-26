@@ -240,7 +240,8 @@ def cmd_status(a):
     age = f"{int(time.time() - ts)} s ago" if isinstance(ts, (int, float)) and ts > 1700000000 else "unknown (no clock)"
     print(f"Last report: {age}   (a live controller reports every 30 s)")
     for key, label in (("fw", "Firmware"), ("valve", "Valve"), ("last", "Last reason"), ("uptime", "Uptime (s)"),
-                       ("rst", "Last restart"), ("relayOps", "Relay changes since boot"), ("rssi", "Wi-Fi signal"),
+                       ("cfgVer", "Settings version"), ("rst", "Last restart"), ("relayOps", "Relay changes since boot"),
+                       ("rssi", "Wi-Fi signal"),
                        ("heap", "Free memory")):
         if key in state:
             print(f"{label:<25}: {logic.clean_text(state[key])}")

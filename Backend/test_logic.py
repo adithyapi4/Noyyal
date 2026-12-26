@@ -1498,6 +1498,51 @@ class Round24Tests(unittest.TestCase):
         self.assertIn("allValid = false;", loop)
 
 
+class Round25Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path) as f:
+            return f.read()
+
+    def test_the_largest_possible_config_fits_the_controllers_buffers(self):
+        import json
+        sched = {"en": True, "days": 127, "h": 23, "m": 59, "dur": logic.HARD_CEILING_SEC,
+                 "every": logic.MAX_EVERY, "anchor": 65535}
+        payload = logic.device_config_payload(4294967295, logic.HARD_CEILING_SEC, -720,
+                                              [sched] * logic.MAX_SCHEDULES, True, logic.MAX_MAX_DAILY_SEC)
+        size = len(json.dumps(payload, separators=(",", ":")))
+        # The controller's MQTT buffer is 1024 bytes for the WHOLE packet (topic and header included), and a
+        # message that does not fit is dropped silently. Raising MAX_SCHEDULES needs a bigger buffer first.
+        self.assertLess(size, 900, "config message is %d bytes" % size)
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("mqtt.setBufferSize(1024);", ino)
+        self.assertIn("secureClient.setBufferSizes(1024, 512);", ino)
+        self.assertEqual(logic.MAX_SCHEDULES, 3)
+        self.assertIn("Schedule s[3];", ino)
+
+    def test_an_unchanged_save_is_skipped_before_the_update(self):
+        src = self._read("app.py")
+        cfg = src.split("def put_config(")[1].split("# ----")[0]
+        skip = cfg.index('json.dumps(clean["schedules"]) == old["schedules"]')
+        self.assertLess(cfg.index("logic.validate_config("), skip)
+        self.assertLess(skip, cfg.index("UPDATE devices SET"))
+        self.assertLess(skip, cfg.index("publish_latest(dev_id)"))
+
+    def test_status_prints_the_settings_version(self):
+        src = self._read("manage.py")
+        self.assertIn('("cfgVer", "Settings version")', src)
+
+    def test_nosniff_and_signing_files_are_covered(self):
+        src = self._read("app.py")
+        self.assertIn('"X-Content-Type-Options"] = "nosniff"', src)
+        ignore = self._read("..", ".gitignore")
+        for pat in ("key.properties", "*.jks", "*.keystore", "google-services.json"):
+            self.assertIn(pat, ignore.splitlines())
+
+
 class Round12Tests(unittest.TestCase):
     def test_flooding_with_made_up_names_does_not_wipe_a_real_names_failures(self):
         f = logic.FailCounter(max_fails=10, window_sec=900, max_keys=5000)

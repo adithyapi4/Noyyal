@@ -550,6 +550,27 @@ class ApiTests(unittest.TestCase):
             versions.append(r.json()["config"]["version"])
         self.assertEqual(versions, sorted(set(versions)))
 
+    def test_an_unchanged_save_changes_nothing_and_publishes_nothing(self):
+        dev, ha = self.make_system()
+        url = f"/api/devices/{dev}/config"
+        r = self.c.put(url, headers=ha, json={"max_run_sec": 600})
+        self.assertEqual(r.status_code, 200)
+        ver = r.json()["config"]["version"]
+        with mock.patch.object(appmod, "publish_latest") as pub:
+            for body in ({}, {"max_run_sec": 600}, {"catch_up": False}, {"schedules": [], "base_ver": ver}):
+                r = self.c.put(url, headers=ha, json=body)
+                self.assertEqual(r.status_code, 200, body)
+                self.assertEqual(r.json()["config"]["version"], ver, body)
+            pub.assert_not_called()
+            # a real change still bumps the version and publishes
+            r = self.c.put(url, headers=ha, json={"max_run_sec": 500})
+            self.assertGreater(r.json()["config"]["version"], ver)
+            pub.assert_called_once()
+
+    def test_responses_say_nosniff(self):
+        r = self.c.get("/api/health")
+        self.assertEqual(r.headers.get("x-content-type-options"), "nosniff")
+
     def test_dangerous_admin_actions_need_the_admins_own_password(self):
         dev, ha = self.make_system()
         url = f"/api/devices/{dev}/config"

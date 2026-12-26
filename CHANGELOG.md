@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.38
+**Backend only** (from the review of 1.0.37). No app change, and no firmware change (the firmware version number moves with the release; flash only if you want it).
+* **An unchanged save no longer creates a new settings version.** `PUT /api/devices/{id}/config` always bumped the version and published the config, even for `{}` or for the same values, and a controller rewrites its flash file for every new version. Any user with access to a system could do this 30 times a minute, and pressing Save in the app without a change did it once. The server now compares the cleaned values with the stored ones and, when nothing differs, answers with the current settings without touching the database or the broker. A real change behaves exactly as before. (There is deliberately no extra per-system cap on saves: it could be used to stop an admin lowering a limit in an emergency.)
+* Responses now carry `X-Content-Type-Options: nosniff`. `noyyal-admin status <id>` now also prints "Settings version" (the version the controller last applied).
+* A test fails if the largest possible config message (3 schedules, every field at its widest, 319 bytes today) would no longer fit the controller's 1024-byte MQTT buffer, which drops an oversized message silently. Raise `MAX_SCHEDULES` only together with that buffer.
+* `.gitignore` also covers `key.properties`, `*.jks`, `*.keystore`, `google-services.json` and `local.properties`.
+* Looked at and left alone: a controller that was offline when its system was deleted keeps its stored schedules (they obey the same limits; retire it by power-off or USB reset first, as the delete warning says); the sign-in brake against one name (documented, recovery in docs/03); the admin-confirmation counter shared with "change my password"; the reported IP used by `flash` (documented); the setup-page update block's reliance on route order (still to be checked on a real controller, docs/08).
+
 ## 1.0.37
 **Backend and firmware** (from the review of 1.0.36). No app change.
 * **Activity text for failed admin confirmations.** A wrong password typed to confirm an admin action (delete, rotate, raise a limit, add a system, create a user, choose systems, reset a password) was logged as "Wrong current password when X tried to change it". It now has its own action, shown as "Wrong password when X confirmed an admin action". The text is built on the server, so the app needs no rebuild. Old log lines keep their old wording.

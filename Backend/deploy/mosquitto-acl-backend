@@ -1,0 +1,4 @@
+# /etc/mosquitto/acl-backend  (port 1883, this machine only)
+# the backend can see and send everything
+user backend
+topic readwrite #

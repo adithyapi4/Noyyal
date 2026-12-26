@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.10"
+#define FW_VERSION "1.0.11"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -263,15 +263,28 @@ void loadSettings() {
   f.close();
 }
 
+// Write a JSON file so that a power cut in the middle cannot leave half a file: write a temporary
+// file first, then rename it over the real one (LittleFS replaces the old file in one step).
+bool writeJsonFile(const char* path, JsonDocument& d) {
+  String tmp = String(path) + ".tmp";
+  File f = LittleFS.open(tmp, "w");
+  if (!f) return false;
+  size_t n = serializeJson(d, f);
+  f.close();
+  if (n == 0) { LittleFS.remove(tmp); return false; }
+  if (!LittleFS.rename(tmp, path)) {          // some versions refuse to replace: remove, then rename
+    LittleFS.remove(path);
+    if (!LittleFS.rename(tmp, path)) { LittleFS.remove(tmp); return false; }
+  }
+  return true;
+}
+
 void saveSettings() {
   JsonDocument d;
   d["server"] = settings.server;
   d["devId"]  = settings.devId;
   d["pass"]   = settings.pass;
-  File f = LittleFS.open("/settings.json", "w");
-  if (!f) return;
-  serializeJson(d, f);
-  f.close();
+  writeJsonFile("/settings.json", d);
 }
 
 // Applies a config JSON onto cfg, field by field, rejecting out-of-range values.
@@ -327,10 +340,7 @@ void saveConfig() {
     o["m"]    = cfg.s[i].m;
     o["dur"]  = cfg.s[i].dur;
   }
-  File f = LittleFS.open("/config.json", "w");
-  if (!f) return;
-  serializeJson(d, f);
-  f.close();
+  writeJsonFile("/config.json", d);
 }
 
 void loadConfig() {
@@ -528,6 +538,11 @@ void checkSchedules() {
   if (!catchUpDone) {
     catchUpDone = true;                      // only the first time the clock is valid after boot
     if (cfg.catchUp) catchUpOnce(local);
+    // The record of which schedule already ran this minute is lost in a restart (and so is the daily
+    // budget). A controller that crashed at 06:00:20 and is back at 06:00:40 must not start the 06:00
+    // schedule again from nothing: treat the minute it wakes up in as already handled. (With "catch up
+    // after a restart" on, catchUpOnce above has just decided about a still-open schedule instead.)
+    else lastKey = (uint32_t)(local / 60);
   }
   static uint32_t firedKey[3] = {0, 0, 0};   // the minute each schedule last started
   uint32_t key = (uint32_t)(local / 60);     // changes once per minute

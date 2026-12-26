@@ -221,6 +221,17 @@ def purge_refresh_tokens(con, now):
     con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(now),))
 
 
+def drop_rotated_tokens(con, user_id, now, window_sec):
+    """Delete the user's refresh tokens that are about to run out (the ones a rotation left in its grace period)."""
+    return con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?",
+                       (user_id, int(now) + int(window_sec))).rowcount
+
+
+def purge_blocked_ips(con, now):
+    """Timed blocks that have run out (until=0 means blocked until removed by hand)."""
+    return con.execute("DELETE FROM blocked_ips WHERE until>0 AND until<?", (int(now),)).rowcount
+
+
 def remove_all_push_tokens(con, user_id):
     return con.execute("DELETE FROM push_tokens WHERE user_id=?", (user_id,)).rowcount
 

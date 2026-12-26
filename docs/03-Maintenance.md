@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.10","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.11","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -133,7 +133,7 @@ What matters, and where it is:
 |---|---|---|
 | Database (users, systems, schedules, activity log) | `/var/lib/garden/garden.db` | Everything the app shows |
 | Secrets file | `/etc/garden/backend.env` | Sign-in signing key, broker password |
-| Broker logins and rules | `/etc/mosquitto/passwd`, `/etc/mosquitto/acl`, `/etc/mosquitto/conf.d/garden.conf` | Controllers' passwords |
+| Broker logins and rules | `/etc/mosquitto/passwd`, `passwd-backend`, `acl`, `acl-backend`, `/etc/mosquitto/conf.d/garden.conf` | Controllers' passwords |
 | **Broker TLS key** | `/etc/mosquitto/certs/garden.key` (+ `garden.crt`) | Losing it means re-flashing every controller (docs/07) |
 | Push key (if used) | `/etc/garden/fcm-service-account.json` | Notifications |
 
@@ -146,13 +146,13 @@ sudo -u garden sqlite3 /var/lib/garden/garden.db ".backup '/var/lib/garden/backu
 A simple full backup into one archive (store it OFF this server, it contains secrets, so keep it private or encrypt it):
 
 ```bash
-sudo sh -c 'umask 077; tar czf ~/noyyal-backup-$(date +%F).tar.gz /var/lib/garden/backup-*.db /etc/garden /etc/mosquitto/passwd /etc/mosquitto/acl /etc/mosquitto/conf.d/garden.conf /etc/mosquitto/certs'
+sudo sh -c 'umask 077; tar czf ~/noyyal-backup-$(date +%F).tar.gz /var/lib/garden/backup-*.db /etc/garden /etc/mosquitto/passwd /etc/mosquitto/passwd-backend /etc/mosquitto/acl /etc/mosquitto/acl-backend /etc/mosquitto/conf.d/garden.conf /etc/mosquitto/certs'
 sudo chown $USER ~/noyyal-backup-*.tar.gz
 ```
 
 Restore: install as in docs/01, stop the backend (`sudo systemctl stop garden-backend`), put the files back, make sure
 ownership is as in docs/01 (database `garden:garden`, `/etc/garden/backend.env` `root:garden 640`,
-`/etc/mosquitto/passwd` `mosquitto:mosquitto 640`), restart `mosquitto` then `garden-backend`.
+`/etc/mosquitto/passwd*` and `/etc/mosquitto/acl*` `mosquitto:mosquitto 640`), restart `mosquitto` then `garden-backend`.
 After a restore the database may be older than what the controllers hold. You do not have to do anything: when a controller reports a settings
 version newer than the database knows, the backend moves the version past it, sends the stored settings again and writes a line in the activity log.
 Check the schedules in the app afterwards.
@@ -175,6 +175,18 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.10 to 1.0.11:** backend, `deploy/garden-broker-user`, the **broker configuration** (separate logins per port), controller firmware (1.0.11) and docs change. Broker steps (from the new `Backend` folder):
+```bash
+sudo cp deploy/mosquitto-garden.conf  /etc/mosquitto/conf.d/garden.conf      # then redo the bind_interface line, docs/01 step 3b
+sudo cp deploy/mosquitto-acl          /etc/mosquitto/acl
+sudo cp deploy/mosquitto-acl-backend  /etc/mosquitto/acl-backend
+sudo sh -c 'grep "^backend:" /etc/mosquitto/passwd > /etc/mosquitto/passwd-backend'   # the backend login moves to its own file
+sudo sed -i '/^backend:/d' /etc/mosquitto/passwd
+sudo chown mosquitto:mosquitto /etc/mosquitto/passwd* /etc/mosquitto/acl*; sudo chmod 640 /etc/mosquitto/passwd* /etc/mosquitto/acl*
+sudo cp deploy/garden-broker-user /usr/local/sbin/garden-broker-user
+sudo systemctl restart mosquitto garden-backend
+```
+Then run the new checklist line in docs/08 (the `backend` login must be refused on port 8883). Schedules: the daily-limit check counts one extra second per run (the controller rounds each run up), so a plan that fills the limit exactly is refused by a few seconds. Signing out now ends the token a refresh just replaced as well.
 **Updating from 1.0.9 to 1.0.10:** backend, `deploy/garden-broker-user` (copy it over `/usr/local/sbin/garden-broker-user`, as in the install steps), **controller firmware** and app change. Nothing in the database changes.
 Things to know: the app's "reset password" for another user now asks for **your own** password too (and refuses your own account: use Account, Change password); a saved schedule plan that your daily limit would cut short is refused, as before, but now also when it only fails at the start of a run (see "Daily water limit": a plan repeated daily needs its total plus its longest run); the optional clock setting above is off unless you turn it on.
 **Updating from 1.0.8 to 1.0.9:** backend, `deploy/garden-make-cert` (only used again if you renew the broker key) and **controller firmware** (1.0.9: stricter checks that `sign_key.h` and `server_key.h` really contain a key) change; the app changes slightly (longer time-out when changing a password of a system). Copy the files and restart.
@@ -203,7 +215,7 @@ Controllers are updated separately (docs/05); apps are updated by installing a n
 ## Broker commands
 
 ```bash
-sudo cut -d: -f1 /etc/mosquitto/passwd                 # every broker login: "backend" plus one per system
+sudo cut -d: -f1 /etc/mosquitto/passwd                 # the controllers' logins: one per system (the backend's is in passwd-backend)
 # One-time: keep the broker password out of command lines (anyone on this server could see it with `ps`).
 # mosquitto_sub reads its default options from ~/.config/mosquitto_sub (check `man mosquitto_sub`, "FILES", for your version):
 mkdir -p ~/.config && umask 077 && printf -- '-h 127.0.0.1 -p 1883 -u backend -P %s\n' "$(sudo grep ^GARDEN_MQTT_PASS= /etc/garden/backend.env | cut -d= -f2)" > ~/.config/mosquitto_sub

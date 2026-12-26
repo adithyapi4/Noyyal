@@ -145,6 +145,13 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Create and delete a system on a slow connection: the app waits (up to 90 s) instead of saying "server did not answer".
 - [ ] Typing `NaN` or `Infinity` as a number in the settings dialog or the schedule editor shows the "enter a number" message instead of crashing.
 - [ ] After restarting the backend while a controller's valve was open and reported earlier, no "Finished (timer)" notification arrives.
+- [ ] `mosquitto_pub -h <server LAN ip> -p 8883 --cafile /etc/mosquitto/certs/garden.crt --insecure -u backend -P <backend password> -t garden/x/cmd -m '{}'` is **refused** (not authorised): the `backend` login works only on port 1883.
+- [ ] `ls -l /etc/mosquitto/passwd /etc/mosquitto/passwd-backend` show `-rw-r----- mosquitto mosquitto`, also after you follow docs/07 section 2 to change the backend password. The broker keeps running afterwards.
+- [ ] Sign in on two phones, sign out on one right after it refreshed: the other phone stays signed in; the signed-out token cannot be reused.
+- [ ] Pull the power from a controller while the app saves new settings (repeat a few times): afterwards it still connects to the server without showing its setup page.
+- [ ] A controller restarted a few seconds after a schedule's start minute does not start that schedule again (serial monitor shows no "Schedule" line); one restarted before that minute starts it normally.
+- [ ] (once) With the OTA window open for a test controller, an **unsigned** `.littlefs.bin` upload is refused. If it is accepted, tell me: filesystem updates are then not covered by the signature check.
+- [ ] After building the app: `adb shell dumpsys package com.example.noyyal | grep -i usesCleartext` does not show cleartext traffic as allowed.
 - [ ] Resetting another user's password in the app asks for your own password and the new one twice; a wrong own password is refused; resetting your own account there is refused.
 - [ ] With three daily runs of 1 h and a 3 h limit the app refuses the plan; with a 4 h limit it saves.
 - [ ] (only if you turned on `USE_SERVER_NTP`) `sudo chronyc clients` lists a controller after it starts; with chrony stopped the controller still gets its time from the internet.

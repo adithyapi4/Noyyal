@@ -179,6 +179,20 @@ class ApiTests(unittest.TestCase):
             con.execute("UPDATE refresh_tokens SET expires_at=1 WHERE token_hash=?", (appmod._sha256(rt),))
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
 
+    def test_logout_also_ends_the_token_a_refresh_just_replaced(self):
+        _, tokens = self.auth("alice")
+        old = tokens["refresh_token"]
+        new = self.c.post("/api/refresh", json={"refresh_token": old}).json()["refresh_token"]
+        self.assertEqual(self.c.post("/api/logout", json={"refresh_token": new}).status_code, 204)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": old}).status_code, 401)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": new}).status_code, 401)
+
+    def test_logout_leaves_other_phones_alone(self):
+        _, mine = self.auth("alice")
+        other = self.login("alice").json()
+        self.assertEqual(self.c.post("/api/logout", json={"refresh_token": mine["refresh_token"]}).status_code, 204)
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": other["refresh_token"]}).status_code, 200)
+
     def test_refresh_tokens_are_capped_per_user(self):
         for _ in range(db.MAX_REFRESH_TOKENS_PER_USER + 3):
             self.assertEqual(self.login("alice").status_code, 200)

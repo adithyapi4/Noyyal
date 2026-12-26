@@ -1,8 +1,4 @@
-# /etc/mosquitto/acl
-# the backend can see and send everything
-user backend
-topic readwrite #
-
+# /etc/mosquitto/acl  (port 8883, the controllers; the backend's own rules are in acl-backend)
 # a controller (its username is its system id) gets the least it needs, and only on its own topics:
 # it reports state, presence and command answers, and it can only READ commands and settings.
 pattern write garden/%u/state

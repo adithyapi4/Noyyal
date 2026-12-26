@@ -239,8 +239,9 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
             if c["days"] & (1 << wday):
                 runs.append((wday * 86400 + (c["h"] * 60 + c["m"]) * 60, c["dur"], idx))
     for n, (start, dur, idx) in enumerate(runs):
-        total = dur + sum(d2 for m, (s2, d2, _) in enumerate(runs)
-                          if m != n and (start - (s2 + d2)) % week < 86400)
+        # the controller rounds every finished run up to a whole second, so each counts one more
+        total = dur + 1 + sum(d2 + 1 for m, (s2, d2, _) in enumerate(runs)
+                              if m != n and (start - (s2 + d2)) % week < 86400)
         if total > max_daily:
             day, rest = divmod(start, 86400)
             raise ValueError(

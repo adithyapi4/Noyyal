@@ -77,6 +77,7 @@ there. What this key is and how to keep it safe: `docs/07-Keys-and-Secrets.md`.
 ```bash
 sudo cp deploy/mosquitto-garden.conf /etc/mosquitto/conf.d/garden.conf
 sudo cp deploy/mosquitto-acl         /etc/mosquitto/acl
+sudo cp deploy/mosquitto-acl-backend /etc/mosquitto/acl-backend
 ```
 
 The controllers' port (8883) should answer on your **LAN card only**, not on every network the server has (Tailscale, for example).
@@ -92,6 +93,8 @@ grep -n bind_interface /etc/mosquitto/conf.d/garden.conf   # must show the line 
 If that card does not come up before Mosquitto starts after a reboot, Mosquitto will not start; then check
 `sudo journalctl -u mosquitto -n 20`. Servers with a fixed LAN address can use `listener 8883 <that address>` instead.
 
+The two ports have separate logins (`per_listener_settings true`): `backend` exists only in `passwd-backend` for port 1883, the controllers only in `passwd` for port 8883. If Mosquitto will not start with an empty `passwd`, check `sudo journalctl -u mosquitto -n 20`; it should simply have no users until you add a system.
+
 The configuration also has `socket_domain ipv4` (the port answers on IPv4 only, so a global IPv6 address of the same card does not expose it) and `max_connections 32`.
 If Mosquitto refuses to start and the log names one of these options, check `man mosquitto.conf` for your version. **Test from outside** that the port is not reachable:
 from a phone on mobile data (or any network that is not your LAN) try your public IPv6 address if you have one (`ip -6 -br a show "$LAN_IF"`), e.g.
@@ -101,9 +104,10 @@ from a phone on mobile data (or any network that is not your LAN) try your publi
 
 ```bash
 openssl rand -hex 24                                    # copy the output: this is <BACKEND-MQTT-PASSWORD>
-sudo mosquitto_passwd -c /etc/mosquitto/passwd backend  # paste that password twice
-sudo chown mosquitto:mosquitto /etc/mosquitto/passwd /etc/mosquitto/acl
-sudo chmod 640 /etc/mosquitto/passwd /etc/mosquitto/acl
+sudo mosquitto_passwd -c /etc/mosquitto/passwd-backend backend   # paste that password twice
+sudo touch /etc/mosquitto/passwd                        # the controllers' logins: empty until you add a system
+sudo chown mosquitto:mosquitto /etc/mosquitto/passwd /etc/mosquitto/passwd-backend /etc/mosquitto/acl /etc/mosquitto/acl-backend
+sudo chmod 640 /etc/mosquitto/passwd /etc/mosquitto/passwd-backend /etc/mosquitto/acl /etc/mosquitto/acl-backend
 sudo systemctl restart mosquitto
 sudo systemctl status mosquitto --no-pager | head -5
 sudo ss -ltnp | grep mosquitto                          # expect 127.0.0.1:1883 and <your LAN address>:8883 (not *:8883)
@@ -146,7 +150,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.10","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.11","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

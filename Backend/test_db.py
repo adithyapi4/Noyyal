@@ -296,3 +296,24 @@ class WriteAheadLog(Base):
     def test_database_uses_wal(self):
         with db.connect() as con:
             self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+
+
+class Round11Db(Base):
+    def test_expired_timed_blocks_are_purged_but_permanent_ones_stay(self):
+        with db.connect() as con:
+            db.block_ip(con, "1.1.1.1", 1000, 1)        # until 4600
+            db.block_ip(con, "2.2.2.2", 1000, 0)        # until removed by hand
+            db.block_ip(con, "3.3.3.3", 1000, 100)
+            self.assertEqual(db.purge_blocked_ips(con, 5000), 1)
+            left = {r["ip"] for r in db.list_blocked(con)}
+        self.assertEqual(left, {"2.2.2.2", "3.3.3.3"})
+
+    def test_drop_rotated_tokens_only_takes_those_about_to_expire(self):
+        with db.connect() as con:
+            u = add_user(con, "bob")["id"]
+            for name, exp in (("rotated", 1020), ("normal", 1000 + 30 * 86400)):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
+                            (name, u, exp))
+            self.assertEqual(db.drop_rotated_tokens(con, u, 1000, 35), 1)
+            left = [r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")]
+        self.assertEqual(left, ["normal"])

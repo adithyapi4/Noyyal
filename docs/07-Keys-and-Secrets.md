@@ -7,7 +7,7 @@ Everything secret in Noyyal, in one place: what it is, how to create it, where i
 | Secret | Secret? | Created by | Lives in | If lost | Back up? |
 |---|---|---|---|---|---|
 | Backend sign-in key `GARDEN_JWT_SECRET` | Yes | `openssl rand -hex 32` | `/etc/garden/backend.env` | Make a new one; people re-sign-in | With the server backup |
-| Backend broker password | Yes | `openssl rand -hex 24` | `/etc/mosquitto/passwd` (hashed) and `backend.env` | Set a new one in both | With the server backup |
+| Backend broker password | Yes | `openssl rand -hex 24` | `/etc/mosquitto/passwd-backend` (hashed) and `backend.env` | Set a new one in both | With the server backup |
 | Each controller's password | Yes | The backend, when you add a system | The controller's flash and the broker's `passwd` (hashed) | Rotate in the app, re-enter on the controller | No (rotate instead) |
 | User passwords | Yes | The admin / the user | Database (scrypt hash) | Reset them (admin or `noyyal-admin set-password`) | With the database |
 | **Broker TLS key** `garden.key` | **Yes** | `sudo garden-make-cert` | `/etc/mosquitto/certs/garden.key` | **New key and re-flash every controller** | **Yes** |
@@ -39,10 +39,13 @@ Do both if you think a phone was lost or a token was leaked.
 ## 2. The backend's broker password
 
 ```bash
-NEW=$(openssl rand -hex 24); echo "$NEW"                       # note it
-sudo mosquitto_passwd -b /etc/mosquitto/passwd backend "$NEW"
-sudo sed -i "s/^GARDEN_MQTT_PASS=.*/GARDEN_MQTT_PASS=$NEW/" /etc/garden/backend.env
+openssl rand -hex 24                                            # copy it: this is the new password
+sudo mosquitto_passwd /etc/mosquitto/passwd-backend backend     # asks for it twice (nothing on a command line, nothing in your shell history)
+sudo chown mosquitto:mosquitto /etc/mosquitto/passwd-backend    # mosquitto_passwd rewrites the file: make sure the broker can still read it
+sudo chmod 640 /etc/mosquitto/passwd-backend
+sudoedit /etc/garden/backend.env                                # change the GARDEN_MQTT_PASS= line, save
 sudo systemctl restart mosquitto garden-backend
+ls -l /etc/mosquitto/passwd-backend                             # -rw-r----- mosquitto mosquitto
 ```
 
 ## 3. Controller (system) passwords

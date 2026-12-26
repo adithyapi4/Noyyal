@@ -342,18 +342,18 @@ class DailyLimitTests(unittest.TestCase):
         # The controller counts every run that ended in the last 24 h at full length. Repeated daily, a
         # plan therefore needs its daily total (2700 s) plus its longest run (900 s) as the limit.
         three = [sched(h=6, dur=900), sched(h=12, dur=900), sched(h=18, dur=900)]
-        logic.validate_config(900, 330, three, 3600)
+        logic.validate_config(900, 330, three, 3604)
         with self.assertRaises(ValueError) as cm:
-            logic.validate_config(900, 330, three, 3599)
-        self.assertIn("3600", str(cm.exception))
+            logic.validate_config(900, 330, three, 3603)
+        self.assertIn("3604", str(cm.exception))
 
     def test_only_enabled_schedules_on_the_same_day_add_up(self):
         a = sched(days=0b0000001, dur=900)       # Sunday only
         b = sched(days=0b0000010, dur=900)       # Monday only
         c = sched(days=0b0000010, dur=900, en=False)
-        logic.validate_config(900, 330, [a, b, c], 1800)   # Sunday's run still counts at Monday's start; c is off
+        logic.validate_config(900, 330, [a, b, c], 1802)   # Sunday's run still counts at Monday's start; c is off
         with self.assertRaises(ValueError):
-            logic.validate_config(900, 330, [a, b, c], 1799)
+            logic.validate_config(900, 330, [a, b, c], 1801)
 
     def test_status_reports_what_is_left_today(self):
         st = logic.sanitize_state({"valve": "off", "dailyLeftSec": 7200})
@@ -593,7 +593,7 @@ class Round9Tests(unittest.TestCase):
             self.check([self.sched(mon, 22, 0, 7200), self.sched(tue, 20, 0, 7200)])
         self.assertIn("Tuesday 20:00", str(cm.exception))
         self.assertIn("cut short", str(cm.exception))
-        self.check([self.sched(mon, 22, 0, 7200), self.sched(tue, 20, 0, 7200)], cap=4 * 3600)
+        self.check([self.sched(mon, 22, 0, 7200), self.sched(tue, 20, 0, 7200)], cap=4 * 3600 + 2)
 
     def test_rolling_window_wraps_the_week(self):
         sat, sun = 0b1000000, 0b0000001
@@ -603,7 +603,7 @@ class Round9Tests(unittest.TestCase):
     def test_normal_plans_are_accepted(self):
         every = 127
         self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600), self.sched(every, 18, 0, 3600)],
-                   cap=4 * 3600)
+                   cap=4 * 3600 + 4)
         self.check([self.sched(every, 6, 0, 900), self.sched(every, 12, 0, 900), self.sched(every, 18, 0, 900)])   # default plan size
         with self.assertRaises(ValueError):       # 3 h a day plus the longest run does not fit in 3 h
             self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600),
@@ -628,7 +628,7 @@ class Round10Tests(unittest.TestCase):
                       for k in range(weeks))
         done, short = [], 0
         for start, dur in runs:
-            used = sum(d for s, d in done if start - 86400 < s + d <= start)
+            used = sum(d + 1 for s, d in done if start - 86400 < s + d + 1 <= start)   # each run rounded up
             got = min(dur, max(0, cap - used))
             if got < dur:
                 short += 1
@@ -641,7 +641,7 @@ class Round10Tests(unittest.TestCase):
         s = [{"en": True, "days": 127, "h": 0, "m": 0, "dur": 3600}]
         with self.assertRaises(ValueError):
             logic.validate_config(3600, 330, s, 3600)
-        logic.validate_config(3600, 330, [dict(s[0], days=0b0101010)], 3600)     # every other day is fine
+        logic.validate_config(3600, 330, [dict(s[0], days=0b0101010)], 3601)     # every other day is fine
 
     def test_whatever_the_validator_accepts_the_controller_runs_in_full(self):
         import random

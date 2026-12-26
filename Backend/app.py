@@ -34,7 +34,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.10"
+VERSION = "1.0.11"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -211,6 +211,16 @@ def check_password(password, stored):
         raise HTTPException(503, "The server is busy, try again in a moment")
     try:
         return logic.verify_password(password, stored)
+    finally:
+        _verify_slots.release()
+
+
+def hash_password(password):
+    """Making a hash needs the same 32 MiB as checking one: share the same few slots."""
+    if not _verify_slots.acquire(timeout=10):
+        raise HTTPException(503, "The server is busy, try again in a moment")
+    try:
+        return logic.hash_password(password)
     finally:
         _verify_slots.release()
 
@@ -604,6 +614,7 @@ def _purge_audit():
             db.audit_trim(con, AUDIT_MAX_ROWS)
             db.purge_known_ips(con, time.time() - KNOWN_IP_DAYS * 86400)
             db.purge_refresh_tokens(con, time.time())
+            db.purge_blocked_ips(con, time.time())
     except Exception:
         log.exception("Could not remove old activity log lines")
     n = unknown_name_log.flush()
@@ -825,7 +836,7 @@ def login(body: LoginIn, request: Request):
             try:
                 with db.connect() as con:
                     con.execute("UPDATE users SET pw_hash=? WHERE id=?",
-                                (logic.hash_password(body.password), row["id"]))
+                                (hash_password(body.password), row["id"]))
             except Exception:
                 log.exception("Could not upgrade a password hash")
         with db.connect() as con:
@@ -880,6 +891,11 @@ def logout(body: LogoutIn):
             # "unregister" call could not get through.
             db.remove_push_token(con, body.push_token, row["user_id"])
         con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (th,))
+        if row:
+            # A token that was just rotated stays valid for REFRESH_GRACE_SEC: end those too, or a copy
+            # of the old one could still open a new 30-day session after "sign out". (Other phones' tokens
+            # expire in 30 days, not seconds, so they are not touched.)
+            db.drop_rotated_tokens(con, row["user_id"], time.time(), REFRESH_GRACE_SEC + 5)
     return Response(status_code=204)
 
 
@@ -1182,7 +1198,7 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
     policy(body.new_password, user["username"])
     with db.connect() as con:
         con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",
-                    (logic.hash_password(body.new_password), user["id"]))
+                    (hash_password(body.new_password), user["id"]))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others
         tokens = issue_tokens(con, user["id"])      # this device stays signed in
     audit(user["username"], "password_changed")
@@ -1268,7 +1284,7 @@ def reset_password(user_id: int, body: PasswordResetIn, request: Request, admin=
         target = _user_row(con, user_id)["username"]
         policy(body.new_password, target)
         con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",
-                    (logic.hash_password(body.new_password), user_id))
+                    (hash_password(body.new_password), user_id))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user_id,))
         db.remove_all_push_tokens(con, user_id)       # a reset cuts off everything: notifications too
     audit(admin["username"], "user_password_reset", user=target)

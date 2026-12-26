@@ -15,6 +15,9 @@ id="${2:-}"
 
 [[ "$id" =~ ^g[0-9a-f]{8}$ ]] || { echo "bad device id" >&2; exit 2; }
 
+# The controllers' password file may not exist yet (the first system creates it).
+[ -e "$PASSWD_FILE" ] || { : > "$PASSWD_FILE"; chown mosquitto:mosquitto "$PASSWD_FILE"; chmod 640 "$PASSWD_FILE"; }
+
 # Only one run at a time: two overlapping runs could each rewrite the password file and lose a change.
 exec 9>/run/garden-broker-user.lock
 flock -w 10 9 || { echo "another change is in progress" >&2; exit 3; }
@@ -23,8 +26,18 @@ flock -w 10 9 || { echo "another change is in progress" >&2; exit 3; }
 # this server also runs FreePBX). "mosquitto_passwd -i" reads it from standard input; older builds do not
 # have that option, and then the old "-b" form is the only way (the password is visible in ps for a few
 # milliseconds). Check which one you have with:  mosquitto_passwd 2>&1 | grep -- ' -i'
+supports_stdin() {
+  # Test what the installed mosquitto_passwd really does, on a throw-away file: it must accept -i and
+  # store the entry, and it must not simply have taken "-i" for something else.
+  local t; t=$(mktemp) || return 1
+  : > "$t"
+  if printf 'probe-pw-123456\n' | mosquitto_passwd -i "$t" probe >/dev/null 2>&1 && grep -q '^probe:' "$t"; then
+    rm -f "$t"; return 0
+  fi
+  rm -f "$t"; return 1
+}
 set_password() {
-  if mosquitto_passwd -h 2>&1 | grep -q -- '-i'; then
+  if supports_stdin; then
     printf '%s\n' "$pw" | mosquitto_passwd -i "$PASSWD_FILE" "$id"
   else
     mosquitto_passwd -b "$PASSWD_FILE" "$id" "$pw"

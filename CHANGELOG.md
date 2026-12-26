@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.11
+Eleventh round of review fixes: **backend, broker configuration, firmware (1.0.11) and docs** (no app change). Nothing has been deployed yet, so use this build as it is. Upgrade steps: docs/03.
+* **Separate broker logins per port** (`per_listener_settings true`): the full-access `backend` login now exists only for port 1883 (this machine); controllers' logins only for 8883 (the LAN). New files `deploy/mosquitto-acl-backend` and `/etc/mosquitto/passwd-backend`; `/etc/mosquitto/passwd` now holds only controllers. I could not run Mosquitto: use the new docs/08 line that checks `backend` is refused on 8883.
+* **Backend password rotation (docs/07) no longer risks the broker:** it prompts for the password (nothing in `ps` or history) and sets `mosquitto:mosquitto 640` after `mosquitto_passwd` rewrites the file.
+* **`garden-broker-user` tests `mosquitto_passwd -i` by what it does**, on a throw-away file, not by searching the help text; it also creates the controllers' password file if missing. Tested with stand-in programs for the three cases (works, no `-i`, accepts it but stores nothing).
+* **Sign-out is final:** it also deletes the token a refresh just replaced (it stayed valid for 30 s). Other phones' sessions are untouched.
+* **Expired timed address blocks** are deleted in the hourly clean-up (`blocked_ips`).
+* **Schedule check counts one more second per run:** the controller rounds each finished run up to a whole second, so a plan that exactly fills the daily limit was trimmed by a few seconds. Such a plan is now refused by that margin. The controller simulation in the tests uses the same rounding.
+* **Password hashing for change, reset and create** uses the same four slots as sign-in, so they cannot run in parallel and use the 32 MiB each.
+* **Firmware:** `config.json` and `settings.json` are written to a temporary file and renamed, so a power cut mid-save cannot corrupt them (a corrupt `settings.json` meant the setup page after a restart). A controller that restarts inside the minute of a schedule treats that minute as handled and no longer starts it again with a fresh budget (with "catch up after a restart" on, the catch-up decides instead).
+* **Docs:** relay power-up note (active-low boards can click the valve open while booting: use an active-high module or a pull-up), new checklist lines (including the cleartext-traffic check for the app build).
+* **Asked for but not done:** refusing filesystem (U_FS) updates in the firmware. I could not confirm the right call in the ESP8266 core without compiling, and a wrong call would break the build. Run the docs/08 test with an unsigned `.littlefs.bin` instead; it needs the one-time update password anyway.
+* Not changed (by choice): sign-in lockout behind shared or rotating addresses (documented trade-off), `max_connections 32` (the broker has no connect timeout; raising the number only moves it), `NoNewPrivileges` (the sudo helper needs it off), the blocking MQTT connect (up to 3 s), no certificate pinning in the app, `ver: 0` accepted (only the backend can publish settings).
+
 ## 1.0.10
 Tenth round of review fixes plus an optional local clock: **backend, firmware (1.0.10) and app**. Nothing has been deployed yet, so just use this build. Upgrade steps: docs/03.
 * **Schedule check now matches the controller exactly** (my 1.0.9 rule was still too loose, about 1 plan in 10 was shortened): the controller trims a run to what is left of the 24-hour budget at its start, counting every run that ended in the last 24 hours at full length. A run is now accepted only if its own length plus those runs fit in the daily limit. A daily plan therefore needs the limit to cover its total plus its longest run. A test simulates the controller on 1500 random plans and requires that every accepted plan runs in full.

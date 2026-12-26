@@ -75,7 +75,7 @@ class FcmSender:
         """Returns "ok", "invalid" (that phone's token is no longer valid) or "error"."""
         try:
             access = self._access_token()
-            android = {"priority": "HIGH", "ttl": "3600s"}
+            android = {"priority": "HIGH", "ttl": "600s"}     # a late "started watering" is worse than none
             if tag:
                 android["notification"] = {"tag": tag}     # a newer message replaces an older one
             message = {"message": {

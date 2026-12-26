@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.24","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.25","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,22 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.24 to 1.0.25:** the **backend** carries the fixes; the firmware and the app only get a new version number, so both are optional.
+1. Backend (do this one): copy these three files from the new `Backend/` folder to the server, then restart:
+   ```bash
+   scp Backend/logic.py Backend/app.py Backend/push.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/logic.py /tmp/app.py /tmp/push.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/{logic,app,push}.py
+   sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 --no-pager
+   curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.25"
+   ```
+   No database change. Do not touch `.env`, the database or the keys.
+2. Firmware (optional): open the new `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h`, set the EDIT THESE block as before (D5 / LOW / float-off 1 / portal D6), build, then `noyyal-admin flash <id> /tmp/garden_valve.ino.bin` as usual. Skip it if you do not mind the app showing 1.0.24 for the controller.
+3. App (optional): replace `lib`, set `version: 1.0.25+1` (or higher) in `pubspec.yaml`, build (docs/02 section 8a).
+4. Check: with the controller switched off or unplugged, enable or disable a weekday schedule in the app. It must save (before, it could fail with a 422 when an every-N-days schedule existed).
+
 **Updating from 1.0.23 to 1.0.24:** **firmware only** (flash it over USB this time: the network update of older firmware cannot work, see below). The backend and the app are unchanged except for the version number, so copying `app.py` is optional. Network updates now work: the controller starts its update service only when the server opens a window (see docs/05). Check with `noyyal-admin flash <id> <file>`: it must end with "Done. The controller is back and reports firmware 1.0.24".
 
 **Updating from 1.0.22 to 1.0.23:** copy `Backend/logic.py` and `Backend/app.py` to `/opt/garden-backend/` and restart the service (no database change), install the new app, and flash firmware 1.0.23. To check the budget: start a 5 minute run, press the board's reset button after 2 minutes, then look at the app: "left today" must be about 5 minutes lower than before the run, not back to the full amount.

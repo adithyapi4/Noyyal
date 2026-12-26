@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.24"
+VERSION = "1.0.25"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -560,7 +560,8 @@ def publish_latest(dev_id):
         return row
 
 
-_heal_checked = {}      # system id -> when its reported version was last compared with the database
+_healed_audited = {}    # system id -> when the activity log last got a "healed" line for it
+_heal_checked = {}    # system id -> when its reported version was last compared with the database
 
 
 def _heal_config_version(dev, state):
@@ -597,7 +598,13 @@ def _heal_config_version(dev, state):
         log.warning("Controller %s runs configuration version %s, newer than the database: "
                     "publishing the stored settings again", dev, v)
         publish_latest(dev)
-        audit("system", "config_version_healed", dev, **{"from": v, "to": row["cfg_ver"]})
+        # The healing itself always happens; the activity-log line is written once an hour per system, so a
+        # flood of rising versions cannot push useful entries out of the log.
+        if now - _healed_audited.get(dev, -3600.0) >= 3600:
+            if len(_healed_audited) > 2000:
+                _healed_audited.clear()
+            _healed_audited[dev] = now
+            audit("system", "config_version_healed", dev, **{"from": v, "to": row["cfg_ver"]})
     except Exception:
         log.exception("Could not reconcile the configuration version of %s", dev)
 
@@ -1206,7 +1213,7 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
         catch_up = body.catch_up if body.catch_up is not None else bool(old["catch_up"])
         schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
                      else json.loads(old["schedules"]))
-        if body.schedules is not None and any(s.get("en") and s.get("every", 0) >= 2 for s in schedules):
+        if body.schedules is not None and logic.new_interval_schedules(json.loads(old["schedules"]), schedules):
             # A controller on older firmware ignores the interval and would water EVERY day.
             fw = (bridge.snapshot(dev_id)[0] or {}).get("fw")
             if not logic.fw_supports_interval(fw):

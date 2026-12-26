@@ -295,6 +295,20 @@ def _expand_runs(clean):
     return period_days * 86400, runs
 
 
+def new_interval_schedules(old, new):
+    """Enabled every-N-days schedules in `new` that are not already, unchanged, enabled in `old`.
+    Only these need a controller that understands them: switching an unrelated schedule must not fail
+    just because the controller is offline or has not reported its firmware."""
+    def key(s):
+        return (s.get("h"), s.get("m"), s.get("dur"), s.get("every", 0), s.get("anchor", 0))
+
+    def is_interval(s):
+        return bool(s.get("en")) and isinstance(s.get("every", 0), int) and s.get("every", 0) >= 2
+
+    have = {key(s) for s in (old or []) if is_interval(s)}
+    return [s for s in (new or []) if is_interval(s) and key(s) not in have]
+
+
 def fw_supports_interval(fw):
     """True when the firmware version a controller reported ("1.0.22") understands "every N days". A
     controller on older firmware would ignore the interval and water every day, so the server refuses."""

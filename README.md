@@ -1,4 +1,4 @@
-# Noyyal 1.0.24
+# Noyyal 1.0.25
 
 A home garden watering system you own end to end.
 
@@ -44,7 +44,7 @@ A home garden watering system you own end to end.
 * A new **Start while already watering is refused** (so repeated presses cannot extend a run).
 * Every Start carries an **expiry (30 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
 * The valve is **closed whenever power is lost** and when the controller restarts. Optional **catch-up** resumes a schedule whose time window is still open after a restart.
-* A controller works from its **stored schedules even if the server or internet is down**, as long as it stays powered: it keeps the time it has. After a **power cut** it needs the internet again (to get the time) before it can start any schedule; until then it waters nothing. A crash or reset does not clear the daily water budget (a power cut does).
+* A controller works from its **stored schedules even if the server or internet is down**, as long as it stays powered: it keeps the time it has. After a **power cut** it needs the internet again (to get the time) before it can start any schedule; until then it waters nothing. So a power cut that also takes the router down skips waterings until the internet is back (there is no battery clock; only an added DS3231 clock module would change that). A crash or reset does not clear the daily water budget (a power cut does).
 * What is *not* in 1.0.x: an independent hardware cutoff. A software bug or a stuck relay could still leave the valve open. If a flood would be costly, add a mechanical timer or a second relay on its own timer.
 
 ## Security summary
@@ -65,4 +65,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.24 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).
+1.0.25 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

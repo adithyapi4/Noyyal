@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.25
+**Backend** (three small fixes from the last review) and a version number in the firmware and app. No firmware behaviour changed.
+* **Switching an unrelated schedule no longer fails (422) while the controller is offline.** The "every N days needs firmware 1.0.22 or later" check now applies only to an every-N-days schedule that is new, switched on or changed (`logic.new_interval_schedules`). Before, any save with an enabled interval schedule needed the controller to be online and to have reported its firmware.
+* **Push notices expire after 10 minutes** (FCM time-to-live, was 1 hour), so a phone that was offline does not show "started watering" long after the fact.
+* **`config_version_healed` is written to the activity log at most once an hour per system.** The settings are still healed every time; only the log line is limited, so a stolen controller password cannot flood the log with it.
+* README: says plainly that a power cut that also takes down the router skips waterings until the internet is back, because the controller has no battery clock (a DS3231 clock module would be the only fix).
+* Tests: `new_interval_schedules` cases, an API test for the unrelated toggle while offline, push TTL and audit limit checks.
+
 ## 1.0.24
 **Firmware only** (the backend and app have only a new version number). Network updates did not work: `noyyal-admin flash` always ended in "Authentication Failed" (controller log: `Firmware update error 0`).
 * **Cause (found with a stock-library control test on ESP8266 core 3.1.2):** the core keeps the first password it is given to `ArduinoOTA` and silently ignores every later `setPassword()`/`setPasswordHash()`, even after restarting the service. The firmware started the service at boot with a random password and tried to replace it with the server's one-time password when a window opened, so the one-time password was never accepted.

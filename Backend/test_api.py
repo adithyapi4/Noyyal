@@ -366,6 +366,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json()["config"]["schedules"][0]["every"], 0)
 
+    def test_switching_an_unrelated_schedule_needs_no_firmware_report(self):
+        dev, ha = self.make_system()
+        today = (int(time.time()) + 330 * 60) // 86400
+        every2 = {"en": True, "days": 127, "h": 6, "m": 0, "dur": 300, "every": 2, "anchor": today}
+        weekly = {"en": False, "days": 5, "h": 18, "m": 0, "dur": 300}
+        appmod.bridge.snapshot.return_value = ({"fw": "1.0.25"}, True, 1.0)
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha,
+                       json={"schedules": [every2, weekly], "base_ver": self.version(dev, ha)})
+        self.assertEqual(r.status_code, 200, r.text)
+        # the controller goes offline and reports nothing: switching the OTHER schedule must still work
+        appmod.bridge.snapshot.return_value = (None, None, None)
+        weekly_on = dict(weekly, en=True)
+        r = self.c.put(f"/api/devices/{dev}/config", headers=ha,
+                       json={"schedules": [every2, weekly_on], "base_ver": self.version(dev, ha)})
+        self.assertEqual(r.status_code, 200, r.text)
+
     def test_overlapping_schedules_and_lowering_below_a_schedule(self):
         dev, ha = self.make_system()
         two = [{"en": True, "days": 127, "h": 6, "m": 0, "dur": 300}, {"en": True, "days": 127, "h": 6, "m": 0, "dur": 600}]

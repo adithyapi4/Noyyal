@@ -885,6 +885,30 @@ class VersionConsistency(unittest.TestCase):
         self.assertTrue(has("CHANGELOG.md", r"## %s\n"))
 
 
+class Round13Tests(unittest.TestCase):
+    def test_only_new_or_changed_interval_schedules_need_the_firmware_check(self):
+        every2 = {"en": True, "days": 127, "h": 6, "m": 0, "dur": 300, "every": 2, "anchor": 20000}
+        weekly = {"en": False, "days": 5, "h": 18, "m": 0, "dur": 300}
+        f = logic.new_interval_schedules
+        self.assertEqual(f([every2, weekly], [every2, dict(weekly, en=True)]), [])      # unrelated toggle
+        self.assertEqual(f([], [every2]), [every2])                                    # new
+        self.assertEqual(f([every2], [dict(every2, anchor=20001)]), [dict(every2, anchor=20001)])   # restarted
+        self.assertEqual(f([dict(every2, en=False)], [every2]), [every2])               # switched on
+        self.assertEqual(f([every2], [dict(every2, en=False)]), [])                     # switched off
+        self.assertEqual(f(None, [weekly]), [])
+
+    def test_push_messages_expire_after_ten_minutes(self):
+        import os
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "push.py")).read()
+        self.assertIn('"ttl": "600s"', src)
+        self.assertNotIn('"ttl": "3600s"', src)
+
+    def test_healed_audit_line_is_limited_per_system(self):
+        import os
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")).read()
+        self.assertIn("_healed_audited", src)
+
+
 class Round12Tests(unittest.TestCase):
     def test_flooding_with_made_up_names_does_not_wipe_a_real_names_failures(self):
         f = logic.FailCounter(max_fails=10, window_sec=900, max_keys=5000)

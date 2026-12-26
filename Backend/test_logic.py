@@ -843,7 +843,7 @@ class Round18Tests(unittest.TestCase):
         self.assertLess(wifi.index("if (retried) wifiRetryMark(0);"), wifi.index("ESP.reset();"))
         self.assertLess(wifi.index("wifiRetryMark(WIFI_RETRY_MARK);"), wifi.index("if (wifiRetryMarkSet()) {"))
         self.assertEqual(wifi.count("ESP.reset();"), 1)
-        self.assertIn("const uint32_t WIFI_RETRY_BLOCK = 63;", ino)
+        self.assertIn("const uint32_t WIFI_RETRY_BLOCK = 127;", ino)
 
     def test_the_relay_counter_is_reported(self):
         ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
@@ -1215,7 +1215,8 @@ class Round14Tests(unittest.TestCase):
     def test_budget_storage_fits_the_first_64_rtc_words(self):
         src = self._ino()
         self.assertIn("const uint8_t MAX_RUNS = 29;", src)
-        self.assertIn("static_assert(sizeof(RtcBudget) <= 252", src)      # word 63 holds the Wi-Fi retry marker
+        self.assertIn("RTC_BLOCK + (sizeof(RtcBudget) + 3) / 4 <= 127", src)      # block 127 holds the Wi-Fi retry marker
+        self.assertIn("const uint32_t RTC_BLOCK = 32;", src)
         self.assertNotIn("runs[32]", src)
         self.assertNotIn("nRuns == 32", src)
         self.assertIn("0x4E594C33", src)          # layout changed: the old saved copy must not be read
@@ -2166,11 +2167,46 @@ class Round38Tests(unittest.TestCase):
     def test_app_and_firmware_1_0_51(self):
         api = self._read("..", "App", "lib", "api.dart")
         self.assertIn("pendingLogout", api)
-        self.assertIn("if (e.status == 0) return;", api)
+        self.assertIn("e.status == 0 || e.status == 429 || e.status >= 500", api)
         self.assertIn("sec < 10", self._read("..", "App", "lib", "schedule_editor.dart"))
         ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
         a = ino.index("ArduinoOTA.getCommand() != U_FLASH")
         self.assertLess(ino.index('closeValve("ota")', a), ino.index("ESP.restart()", a))
+
+
+class Round39Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_flash_runner_ignores_the_current_folder(self):
+        import flash
+        cmd = flash.build_command("python3", "/x/espota.py", "10.0.0.5", "/x/fw.bin")
+        self.assertEqual(cmd[1:3], ["-I", "-c"])
+
+    def test_firmware_rtc_layout_and_stop(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("const uint32_t RTC_BLOCK = 32;", ino)
+        self.assertIn("const uint32_t WIFI_RETRY_BLOCK = 127;", ino)
+        a = ino.index("static int8_t   waitIdx = -1;")
+        self.assertLess(a, ino.index("void handleCmd(JsonDocument &d) {"))
+        off = ino.index('} else if (!strcmp(c, "off")) {')
+        self.assertIn("waitIdx = -1;", ino[off:off + 300])
+        self.assertEqual(ino.count("static int8_t   waitIdx"), 1)
+
+    def test_queued_sign_out_survives_a_busy_or_down_server(self):
+        api = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("e.status == 0 || e.status == 429 || e.status >= 500", api)
+        self.assertIn("SingleChildScrollView(child: Column(", self._read("..", "App", "lib", "device_screen.dart"))
+
+    def test_broker_helper_keeps_passwords_off_command_lines(self):
+        sh = self._read("deploy", "garden-broker-user")
+        self.assertNotIn("mosquitto_passwd -b", sh.replace("older builds do not", "").split("set_password()")[1].split("\n}\n")[0])
+        self.assertIn("mosquitto_passwd -U", sh)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.51","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.52","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -106,7 +106,7 @@ These keep other users and programs on the same server (for example FreePBX) awa
    `ls -l /var/lib/garden/` shows only `-rw-------` files. If you installed an older version, run
    `sudo chmod 700 /var/lib/garden && sudo chmod 600 /var/lib/garden/*.db*` and install the new service file (see "Updating").
 2. **Passwords on command lines.** The one-time update password (`espota.py -a`, valid for one update only) and, for a moment, a controller password
-   while it is added to the broker (`mosquitto_passwd -b`) appear in the process list while those commands run. Any other account on the
+   while it is added to the broker appear in the process list while those commands run (since 1.0.52 only the update password: the broker helper no longer puts the controller password on a command line, with or without `mosquitto_passwd -i`). Any other account on the
    server could read them with `ps`. If other people or services have shell access to this machine, hide other users'
    processes (optional; test with a reboot and keep a way to reach the console):
 
@@ -118,7 +118,7 @@ These keep other users and programs on the same server (for example FreePBX) awa
    sudo mount -o remount /proc && sudo systemctl daemon-reload && sudo systemctl restart systemd-logind
    ```
    This is **recommended** if anything else on this server (for example FreePBX's web pages) could be misused to run commands, because
-   a password written to a command line is visible in `ps` (the update password no longer is: since 1.0.9 it is passed on standard input; the broker password helper reads a new controller password from standard input too if your `mosquitto_passwd` has the `-i` option, and only otherwise falls back to `-b`, which shows it for a few milliseconds. Check with `mosquitto_passwd -h 2>&1 | grep -- -i`). After a reboot, check that FreePBX (`fwconsole`/its web page) still works. Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
+   a password written to a command line is visible in `ps` (the update password no longer is: since 1.0.9 it is passed on standard input; the broker password helper never puts a controller password on a command line either: it uses `mosquitto_passwd -i` if there is such an option, and otherwise (older builds such as Debian 12's) writes it to a private temporary file and hashes it with `-U`). After a reboot, check that FreePBX (`fwconsole`/its web page) still works. Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
 3. **Pin the library versions** (with checksums) once the install works, so a later `pip install` cannot change them by surprise.
    The checksums depend on your Python version and platform, so they cannot ship with the project: create them on the server (needs internet):
 
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.51 to 1.0.52:** **backend (and the broker helper), an app rebuild and a firmware change that is not yet tried.** The firmware moves the daily-budget memory and cancels a waiting schedule on Stop (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.52\Backend`, plus `sudo install -m 755 -o root -g root deploy/garden-broker-user /usr/local/sbin/garden-broker-user` (the helper's path is the one your sudoers line names: `grep -r garden-broker-user /etc/sudoers.d`). The health check should show `"version":"1.0.52"`.
 **Updating from 1.0.50 to 1.0.51:** **backend, and an app rebuild** (a sign-out without a connection is now sent later; the schedule editor refuses runs under 10 s). The firmware changes one line in the network-update refusal that is still **not compiled or tried on a controller** (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.51\Backend`. The health check should show `"version":"1.0.51"`.
 **Updating from 1.0.49 to 1.0.50:** **backend, and an app rebuild** (a sign-in can no longer outlive a password reset; the app handles a refresh racing a sign-out; a signed-out phone drops its notification registration even when offline). The firmware change (a network update may carry only a firmware image) has **not been compiled or tried on a controller**: leave the controllers as they are until someone can check them (docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.50\Backend`. The health check should show `"version":"1.0.50"`.
 **Updating from 1.0.48 to 1.0.49:** **backend only** (the app and the firmware change only their version number). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.49\Backend`. The health check should show `"version":"1.0.49"`.

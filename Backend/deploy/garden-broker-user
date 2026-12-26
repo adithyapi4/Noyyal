@@ -54,7 +54,15 @@ set_password() {
   if supports_stdin; then
     printf '%s\n' "$pw" | mosquitto_passwd -i "$PASSWD_FILE" "$id"
   else
-    mosquitto_passwd -b "$PASSWD_FILE" "$id" "$pw"
+    # No "-i": write "id:password" to a private temporary file (printf is a shell builtin, so the password is
+    # on no command line) and let "mosquitto_passwd -U" turn it into a hashed entry, then swap it in.
+    # (The owner and mode of the real file are set after the case below, as for every other change.)
+    local t; t=$(umask 077; mktemp) || return 1
+    printf '%s:%s\n' "$id" "$pw" > "$t"
+    if ! mosquitto_passwd -U "$t"; then rm -f "$t"; return 1; fi
+    { grep -v "^${id}:" "$PASSWD_FILE" || true; cat "$t"; } > "$PASSWD_FILE.new"
+    rm -f "$t"
+    mv "$PASSWD_FILE.new" "$PASSWD_FILE"
   fi
 }
 

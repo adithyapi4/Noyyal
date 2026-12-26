@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.52
+**Firmware (not yet tried on a board), app, backend and broker helper** (from the review of 1.0.51).
+* **Firmware: a network update no longer wipes the daily water budget.** The update bootloader keeps its command at the start of the RTC user memory, where the budget was; a successful update overwrote it and the 24-hour count started again. The budget now sits in blocks 32 to 94 and the Wi-Fi retry marker in block 127. I could not confirm the bootloader's address from the core source here; the move is harmless if it was wrong. The update that installs this version still resets the count once.
+* **Firmware: Stop now cancels a schedule that is waiting for the valve to close.** A schedule that came due while a run was open waits up to 10 s; Stop in that window closed the valve and the waiting schedule then opened it again.
+* **App: a queued sign-out survives a backend that is down** (a 502 from the tunnel, a 429 or any 5xx keeps it queued, as an unreachable server does).
+* **Broker helper: a controller's password is never on a command line.** `mosquitto_passwd -i` does not exist on the broker packaged with Debian 12, and the helper then used `-b`. It now writes `id:password` to a private temporary file with the shell builtin `printf`, hashes it with `mosquitto_passwd -U` and swaps it into the password file (the owner and mode are set afterwards as before). Not tested against a real broker here. The helper must be installed again (docs/03).
+* **`noyyal-admin flash` no longer imports modules from the current folder** (`python -I`).
+* **App: the System settings dialog scrolls** (it could overflow on a small phone with the keyboard open).
+
 ## 1.0.51
 **Backend, app, documentation and one more firmware line that is not yet tried** (from the review of 1.0.50).
 * **A copied refresh token is recognised however late it is used.** Used-up tokens were deleted after 3 days, so a copy used by a thief and then presented by the phone 4 days later looked like an unknown token (a plain 401, nothing logged) and the thief's session survived. Used-up tokens are now kept until they expire (at most 3000 per user), so the reuse is detected and the whole chain ends.

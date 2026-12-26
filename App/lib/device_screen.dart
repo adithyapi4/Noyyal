@@ -193,7 +193,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
         title: const Text('System settings'),
-        content: Column(
+        content: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
@@ -232,7 +232,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
               onChanged: (v) => setDlg(() => catchUp = v),
             ),
           ],
-        ),
+        )),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),

@@ -72,7 +72,7 @@ the transistor inverts the logic, so the old firmware settings on the new wiring
 Whatever you use, **the relay must be silent when off:** after Stop, listen for a minute, and see the soak test in docs/08 section A2.
 
 **An independent cutoff is strongly recommended** (README, "How it keeps the water under control", and docs/03 "Independent cutoff").
-* `FW_VERSION`: shown in the app. Currently `"1.0.51"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.52"`.
 
 ## 3b. Driving the relay properly (recommended for every new build)
 
@@ -113,7 +113,7 @@ Either way, run the silent-when-off tests in docs/08 section A2 before the valve
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.51`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.52`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

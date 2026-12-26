@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.51"
+#define FW_VERSION "1.0.52"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -203,13 +203,15 @@ uint8_t nRuns = 0;
 // reboots (not through a power cut). Without this a crash or brownout loop started every boot with an
 // empty budget. Time while the board is down counts as zero, so the budget is never too generous.
 const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.30: an older copy is ignored once)
-const uint32_t RTC_BLOCK = 0;                // first 4-byte block of the user area (it has 128)
+const uint32_t RTC_BLOCK = 32;               // first 4-byte block of the budget (the user area has 128; blocks 0-31 are left
+                                             // free because the update bootloader (eboot) keeps its command at the start)
 uint32_t pendingSec = 0;                     // > 0 while the valve is open: the planned length of that run
 
 struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[MAX_RUNS]; };
-// The update bootloader (eboot) keeps its command in the upper part of the RTC user area. Staying within the first
-// 64 words (256 bytes) keeps this budget clear of it.
-static_assert(sizeof(RtcBudget) <= 252, "RtcBudget must stay within the first 63 RTC words (word 63 holds the Wi-Fi retry marker)");
+// The update bootloader (eboot) writes its command at the START of the RTC user area (blocks 0 to 31): a successful
+// network update overwrote the old budget at block 0 and the daily count started from zero. The budget therefore sits
+// in blocks 32 to 94, and the Wi-Fi retry marker in the last block (127). (1.0.52: not yet tried on a board.)
+static_assert(RTC_BLOCK + (sizeof(RtcBudget) + 3) / 4 <= 127, "RtcBudget must end before the Wi-Fi retry marker (block 127)");
 
 // (No custom type in the signature: the Arduino IDE puts the prototypes of all functions above every struct.)
 uint32_t rtcCrc(const uint8_t *p, size_t n) {
@@ -615,6 +617,11 @@ static void rememberId(const char* id) {
   seenNext = (seenNext + 1) % SEEN_IDS;
 }
 
+// A schedule that came due while the valve was open and is waiting for it to close (-1 = none). At file scope so
+// that Stop can cancel it: otherwise the valve reopened right after a Stop.
+static int8_t   waitIdx = -1;
+static uint32_t waitSince = 0;
+
 void handleCmd(JsonDocument &d) {
   const char* c  = d["cmd"] | "";
   const char* id = d["id"]  | "";
@@ -677,6 +684,7 @@ void handleCmd(JsonDocument &d) {
     publishAck(id, c, opened, opened ? "" : (used ? "restarting" : "bad"));
   } else if (!strcmp(c, "off")) {
     bool was = valveOn;
+    waitIdx = -1;                         // a schedule that was waiting for the valve must not open it again after this Stop
     if (valveOn) closeValve("manual_off");
     else publishState();
     publishAck(id, c, true, was ? "" : "already_off");
@@ -796,8 +804,6 @@ void checkSchedules() {
   static uint32_t firedKey[3] = {0, 0, 0};   // the minute each schedule last started
   // A schedule that came due while the valve was still open (the run before it ends in the same second) waits here
   // for up to SCHEDULE_WAIT_MS and starts as soon as the valve is closed. Past that it is dropped, as before.
-  static int8_t   waitIdx = -1;
-  static uint32_t waitSince = 0;
   if (waitIdx >= 0) {
     if (!valveOn) {
       // The schedule may have been changed or switched off while it waited: use what it is NOW, or nothing.
@@ -841,7 +847,7 @@ void checkSchedules() {
 // that the daily budget stays within; it is read back before the reset, so a marker that cannot be stored means no reset
 // (never a reset loop), and it is cleared as soon as it has been seen.
 const uint32_t WIFI_RETRY_MARK = 0x57465231;          // "WFR1"
-const uint32_t WIFI_RETRY_BLOCK = 63;
+const uint32_t WIFI_RETRY_BLOCK = 127;
 const uint16_t WIFI_FIRST_TRY_SEC = 30;
 
 bool wifiRetryMarkSet() {
@@ -978,7 +984,7 @@ void setupOta() {
   ArduinoOTA.onStart([]() {
     // Only a firmware image may be sent this way. A filesystem upload would overwrite settings.json and
     // config.json before the signature (checked at the end) could refuse it. NOT yet compiled or tried on a
-    // controller (1.0.51): see docs/08.
+    // controller (1.0.52): see docs/08.
     if (ArduinoOTA.getCommand() != U_FLASH) {
       Serial.println("Network update refused: only firmware images are accepted");
       if (valveOn) closeValve("ota");      // recorded as what it really was, not charged at its planned length

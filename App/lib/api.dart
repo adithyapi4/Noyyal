@@ -110,7 +110,7 @@ class Api {
           body: {'refresh_token': m['refresh'], if (m['push'] != null) 'push_token': m['push']}, auth: false);
       await _storage.delete(key: 'pendingLogout');
     } on ApiException catch (e) {
-      if (e.status == 0) return; // the server could not be reached: it stays queued for the next start
+      if (e.status == 0 || e.status == 429 || e.status >= 500) return; // not reached, or the server is busy or down: it stays queued
       // the server answered (for example "unknown token"): there is nothing left to retry
       try {
         await _storage.delete(key: 'pendingLogout');

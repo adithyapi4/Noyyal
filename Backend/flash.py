@@ -185,7 +185,7 @@ _RUNNER = (
 
 def build_command(python, espota, ip, firmware):
     """The command to start (no password in it: see run_espota)."""
-    return [str(python), "-c", _RUNNER, str(espota), ip, str(OTA_PORT), str(firmware)]
+    return [str(python), "-I", "-c", _RUNNER, str(espota), ip, str(OTA_PORT), str(firmware)]
 
 
 OTA_RUN_TIMEOUT_SEC = 900      # a real update takes under a minute; never wait for ever

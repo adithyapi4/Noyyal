@@ -156,7 +156,8 @@ class Status(unittest.TestCase):
 class Command(unittest.TestCase):
     def test_password_is_not_on_the_command_line(self):
         cmd = flash.build_command("python3", "/opt/espota.py", "192.168.1.50", "/tmp/fw.bin")
-        self.assertEqual(cmd[3:], ["/opt/espota.py", "192.168.1.50", "8266", "/tmp/fw.bin"])   # ESP8266 port
+        self.assertEqual(cmd[1], "-I")      # nothing is imported from the current folder
+        self.assertEqual(cmd[4:], ["/opt/espota.py", "192.168.1.50", "8266", "/tmp/fw.bin"])   # ESP8266 port
         shown = flash.describe("/opt/espota.py", "192.168.1.50", "/tmp/fw.bin")
         self.assertIn("-a ********", shown)
         self.assertIn("-p 8266", shown)

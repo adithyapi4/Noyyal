@@ -87,8 +87,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _signOut() async {
+    final pushToken = Push.currentToken;
     await Push.unregister();
-    await Api.instance.logout();
+    await Api.instance.logout(pushToken: pushToken);
   }
 
   Widget _leadingIcon(Device d, ColorScheme cs) {

@@ -15,6 +15,7 @@ RestartSec=3
 # Files the service creates (database, backups) are readable by the service user only, and
 # /var/lib/garden itself is private to it.
 UMask=0077
+MemoryMax=512M
 StateDirectory=garden
 StateDirectoryMode=0700
 # Hardening that works together with the sudo helper:

@@ -200,6 +200,25 @@ def save_push_token(con, user_id, token, now):
         (user_id, user_id, MAX_PUSH_TOKENS_PER_USER))
 
 
+MAX_REFRESH_TOKENS_PER_USER = 20
+
+
+def trim_refresh_tokens(con, user_id):
+    """A user keeps their 20 newest refresh tokens (rows are added in order)."""
+    con.execute(
+        "DELETE FROM refresh_tokens WHERE user_id=? AND token_hash NOT IN "
+        "(SELECT token_hash FROM refresh_tokens WHERE user_id=? ORDER BY rowid DESC LIMIT ?)",
+        (user_id, user_id, MAX_REFRESH_TOKENS_PER_USER))
+
+
+def purge_refresh_tokens(con, now):
+    con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(now),))
+
+
+def remove_all_push_tokens(con, user_id):
+    return con.execute("DELETE FROM push_tokens WHERE user_id=?", (user_id,)).rowcount
+
+
 def remove_push_token(con, token, user_id=None):
     if user_id is None:
         return con.execute("DELETE FROM push_tokens WHERE token=?", (token,)).rowcount

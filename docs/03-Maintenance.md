@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.6","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.7","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -99,7 +99,8 @@ These keep other users and programs on the same server (for example FreePBX) awa
    printf '[Service]\nSupplementaryGroups=procview\n' | sudo tee /etc/systemd/system/systemd-logind.service.d/hidepid.conf
    sudo mount -o remount /proc && sudo systemctl daemon-reload && sudo systemctl restart systemd-logind
    ```
-   Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
+   This is **recommended** if anything else on this server (for example FreePBX's web pages) could be misused to run commands, because
+   the one-time update password is visible in `ps` for the minute an update runs. After a reboot, check that FreePBX (`fwconsole`/its web page) still works. Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
 3. **Pin the library versions** (with checksums) once the install works, so a later `pip install` cannot change them by surprise.
    The checksums depend on your Python version and platform, so they cannot ship with the project: create them on the server (needs internet):
 
@@ -145,13 +146,16 @@ sudo -u garden sqlite3 /var/lib/garden/garden.db ".backup '/var/lib/garden/backu
 A simple full backup into one archive (store it OFF this server, it contains secrets, so keep it private or encrypt it):
 
 ```bash
-sudo tar czf ~/noyyal-backup-$(date +%F).tar.gz /var/lib/garden/backup-*.db /etc/garden /etc/mosquitto/passwd /etc/mosquitto/acl /etc/mosquitto/conf.d/garden.conf /etc/mosquitto/certs
-sudo chown $USER ~/noyyal-backup-*.tar.gz && chmod 600 ~/noyyal-backup-*.tar.gz
+sudo sh -c 'umask 077; tar czf ~/noyyal-backup-$(date +%F).tar.gz /var/lib/garden/backup-*.db /etc/garden /etc/mosquitto/passwd /etc/mosquitto/acl /etc/mosquitto/conf.d/garden.conf /etc/mosquitto/certs'
+sudo chown $USER ~/noyyal-backup-*.tar.gz
 ```
 
 Restore: install as in docs/01, stop the backend (`sudo systemctl stop garden-backend`), put the files back, make sure
 ownership is as in docs/01 (database `garden:garden`, `/etc/garden/backend.env` `root:garden 640`,
 `/etc/mosquitto/passwd` `mosquitto:mosquitto 640`), restart `mosquitto` then `garden-backend`.
+After a restore the database may be older than what the controllers hold. You do not have to do anything: when a controller reports a settings
+version newer than the database knows, the backend moves the version past it, sends the stored settings again and writes a line in the activity log.
+Check the schedules in the app afterwards.
 
 ## Updating the backend to a new version
 
@@ -171,6 +175,10 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.6 to 1.0.7:** backend, **controller firmware** (1.0.7: settings versions only go up) and app change. Copy the files, install the new `deploy/garden-broker-user`
+(`sudo install -m 750 ... /usr/local/sbin/`, as in docs/01), the new `deploy/garden-backend.service` (adds `MemoryMax=512M`), run `sudo systemctl daemon-reload`, and restart. Raise the libraries
+(`requirements.txt` floors changed: redo `garden-make-lock` and the `--require-hashes` install, docs/01). Controllers update over the network (docs/05). Backend and firmware
+work together in any order: an older controller ignores nothing it needs, and the newer one accepts any version number the backend now sends.
 **Updating from 1.0.5 to 1.0.6:** the backend, the broker configuration (new `socket_domain ipv4` and `max_connections 32` lines in the 8883 listener: copy them from `deploy/mosquitto-garden.conf`, then `sudo systemctl restart mosquitto`) and the **controller firmware** change. Controllers on 1.0.4 can be updated over the network with a signed 1.0.6 build (docs/05); the app needs no update.
 **Updating from 1.0.4 to 1.0.5:** only the backend changes (copy the files, restart, as above). The firmware (still 1.0.4) and the app need no update; the Android manifest gains one explicit line (docs/02), only needed when you next rebuild the app. After the restart check that `/api/health` on the server shows `"logins_without_address":0`.
 **Updating from 1.0.3 to 1.0.4:** the backend (new service file, stronger password hashes, request limits) and the **controller firmware** change. The firmware fix matters:
@@ -211,6 +219,10 @@ for t in config state online ack cmd; do
 done                                                    # clears anything retained
 sudo systemctl restart garden-backend                   # forget it in memory
 ```
+
+**The activity log is a record for you, not evidence.** It is a normal database table: whoever controls the server (or the backend's account)
+can change or delete lines, and the size limits delete the oldest. For a copy nobody on this server can edit, send the journal off the machine
+(`journalctl -u garden-backend`, which also holds the failed sign-ins, forwarded to another computer). There is no signed or chained log.
 
 The activity log keeps a line saying it existed (name only). `noyyal-admin audit-purge` removes log lines if you want that too.
 

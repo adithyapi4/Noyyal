@@ -66,6 +66,9 @@ class Push {
     }
   }
 
+  /// This phone's push token, if it has one (sent along when signing out).
+  static String? get currentToken => _token;
+
   /// Call before signing out so this phone stops receiving this user's notifications.
   static Future<void> unregister() async {
     final token = _token;

@@ -80,6 +80,8 @@ In the same folder as `espota.py` there is `signing.py`; you need that one on yo
 
 ```bash
 noyyal-admin list                                                          # find the system id, e.g. g1a2b3c4d
+# optional: also check the signature on the server first (catches a file signed with the wrong key before it reaches the controller):
+#   noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin.signed --pubkey ~/public.key      (or GARDEN_SIGN_PUBKEY in backend.env)
 noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin.signed --dry-run       # checks everything, uploads nothing
 noyyal-admin flash g1a2b3c4d ~/garden_valve.ino.bin.signed                 # asks to confirm, then updates (about a minute)
 ```
@@ -118,7 +120,7 @@ Do one controller at a time and check it in the app before doing the next.
 ## E. Good habits and limits
 
 * Test a new build on a spare controller or with the valve disconnected first.
-* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.6.bin.signed`) so you can roll back.
+* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.7.bin.signed`) so you can roll back.
   There is **no rollback protection** in the firmware itself: anyone who has an old signed file and gets the update window opened could install it. The window only opens when the backend asks, so this needs the server too.
   The ESP8266 has no secure place to keep a "minimum version", so the practical protection is **key rotation** (below).
 * **Key rotation, when a release fixes a security hole:** make a second key pair (`openssl genrsa`, docs/07), put its public key in `sign_key.h` and build the

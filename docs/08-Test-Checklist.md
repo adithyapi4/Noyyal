@@ -133,5 +133,11 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Creating a system named only spaces is refused ("The name cannot be empty"); a name with leading/trailing spaces is saved trimmed.
 - [ ] More than 10 create/rotate/delete actions within an hour are answered with "Too many system changes" (try rotating the same test system's password repeatedly).
 - [ ] Controller: send the same Start twice by repeating one published command id (`mosquitto_pub -h 127.0.0.1 -p 1883 -u backend -P ... -t garden/<id>/cmd -m '{"cmd":"on","id":"test0001","exp":<now+30>,"duration":20}'` twice, with the valve stopped in between): the second is ignored (serial monitor: "id already seen").
+- [ ] Two schedules at the same time (06:00 and 06:00) are refused with a message naming both; 06:00 for 10 minutes followed by 06:10 is accepted.
+- [ ] With two phones open on the same system, save a schedule on one, then on the other without refreshing: the second shows "changed by someone else" and reloads.
+- [ ] An admin changes the maximum water time while a user saves a schedule (try both quickly): the lower maximum is still there afterwards.
+- [ ] Reset a user's password in the app: that user's phone no longer gets watering notifications (sign in again to get them back).
+- [ ] Delete a test system while the controller is switched off: the app warns that an offline controller keeps its schedules.
+- [ ] Controller (serial monitor): publish an old, lower settings version for a system; the controller ignores it ("Config" line does not appear).
 - [ ] Copying a new system's password: after a minute the clipboard no longer holds it (while the app is still open).
 - [ ] `adb shell dumpsys package com.example.noyyal | grep -i allowBackup` does not list `ALLOW_BACKUP` (or: Android Settings shows no cloud backup for the app).

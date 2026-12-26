@@ -105,7 +105,9 @@ class _SystemsTabState extends State<_SystemsTab> {
       context,
       'Delete "${d.name}"?',
       'The system is removed for everyone, together with its schedules and its broker login. '
-          'The controller will no longer be able to connect.',
+          'The controller will no longer be able to connect. If the controller is switched off or offline right now, '
+          'it keeps its stored schedules and may still water by them until you reset it or flash it '
+          'again over USB.',
     );
     if (!ok || !mounted) return;
     setState(() => _busy = true);

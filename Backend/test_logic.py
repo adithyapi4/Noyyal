@@ -506,6 +506,54 @@ class Round6Tests(unittest.TestCase):
         self.assertTrue(r.allow("broker", now=100 + 3700))
 
 
+class Round7Tests(unittest.TestCase):
+    def sched(self, h, m, dur, days=127, en=True):
+        return {"en": en, "days": days, "h": h, "m": m, "dur": dur}
+
+    def check(self, schedules, **kw):
+        return logic.validate_config(900, 330, schedules, 10800)
+
+    def test_same_start_time_is_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            self.check([self.sched(6, 0, 300), self.sched(6, 0, 600)])
+        self.assertIn("overlap", str(cm.exception))
+
+    def test_running_into_the_next_schedule_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.check([self.sched(6, 0, 600), self.sched(6, 5, 60)])      # 06:00 + 10 min covers 06:05
+
+    def test_back_to_back_is_allowed(self):
+        self.check([self.sched(6, 0, 600), self.sched(6, 10, 60)])         # first ends exactly at 06:10
+
+    def test_different_days_or_disabled_do_not_clash(self):
+        self.check([self.sched(6, 0, 300, days=0b0000001), self.sched(6, 0, 300, days=0b0000010)])
+        self.check([self.sched(6, 0, 300), self.sched(6, 0, 300, en=False)])
+
+    def test_overlap_wraps_past_midnight_and_the_week(self):
+        with self.assertRaises(ValueError):
+            self.check([self.sched(23, 55, 600, days=0b0000001),            # Sunday 23:55 for 10 min
+                        self.sched(0, 2, 60, days=0b0000010)])              # Monday 00:02
+        with self.assertRaises(ValueError):
+            self.check([self.sched(23, 55, 600, days=0b1000000),            # Saturday 23:55 for 10 min
+                        self.sched(0, 2, 60, days=0b0000001)])              # Sunday 00:02 (week wraps)
+
+    def test_config_versions_only_go_up(self):
+        self.assertEqual(logic.next_config_version(5, 1_000), 1_000)
+        self.assertEqual(logic.next_config_version(1_000, 1_000), 1_001)          # same second
+        self.assertEqual(logic.next_config_version(2_000_000_000, 1_700_000_000), 2_000_000_001)
+
+    def test_stored_report_of_unknown_age_is_not_claimed_open(self):
+        st = {"valve": "on", "remainingSec": 600, "cfgVer": 3}
+        self.assertIsNone(logic.build_status(st, "online", None, 3, 1000)["valve"])
+        self.assertEqual(logic.build_status(st, "online", 990, 3, 1000)["valve"], "on")
+
+    def test_new_audit_lines(self):
+        for action, det in (("system_login_left_behind", {"id": "g1234abcd"}), ("config_version_healed", {})):
+            line = logic.audit_line({"id": 1, "ts": 1, "actor": "system", "action": action, "detail": det,
+                                     "device_name": "Lawn"}, 2)
+            self.assertEqual(line["kind"], "security")
+
+
 class PasswordHashUpgradeTests(unittest.TestCase):
     def test_new_hash_uses_current_parameters(self):
         h = logic.hash_password("correct horse battery")

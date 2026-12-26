@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.6)
+# 4. API reference (Noyyal 1.0.7)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.6", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.7", "time_ok": true, "reported_at": 1790000000.5
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -67,8 +67,8 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 | Call | Body | Returns |
 |---|---|---|
 | `POST /api/login` | `{"username","password"}` | `{"access_token","refresh_token","token_type":"bearer","expires_in":1800}` |
-| `POST /api/refresh` | `{"refresh_token"}` | a new token pair (the old refresh token stops working) |
-| `POST /api/logout` | `{"refresh_token"}` | 204 |
+| `POST /api/refresh` | `{"refresh_token"}` | a new token pair. The old refresh token works for 30 more seconds only (so a lost answer can be retried), then stops; a user keeps at most 20 |
+| `POST /api/logout` | `{"refresh_token","push_token"?}` | 204. With `push_token` the server also stops notifications to that phone |
 | `GET /api/me` | | `{"id","username","is_admin"}` |
 | `POST /api/me/password` | `{"old_password","new_password"}` (min 10 chars) | new token pair; other sessions are signed out. A wrong `old_password` gives 403 and counts like a failed sign-in (throttle, address block, activity log) |
 
@@ -80,9 +80,9 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
 | `GET /api/devices/{id}` | any | | one system |
 | `POST /api/devices` | admin | `{"name"}` | 201, the system plus `"credentials":{"device_id","password"}` (**shown once**) |
 | `POST /api/devices/{id}/rotate-password` | admin | | `{"device_id","password"}` (new controller password; old one stops working) |
-| `DELETE /api/devices/{id}` | admin | | 204. Stops the valve, wipes its schedules, removes its broker login and retained messages |
+| `DELETE /api/devices/{id}` | admin | | 204. Stops the valve, wipes its schedules, removes its broker login and retained messages. 502 if the login could not be removed (the system is already gone then; the message says the `garden-broker-user del` command to run) |
 | `POST /api/devices/{id}/valve` | any | `{"action":"on"\|"off","duration_sec"?}` | `{"sent":true,"command":{...},"command_id":"a1b2c3d4"}` |
-| `PUT /api/devices/{id}/config` | any\* | any of `name`, `max_run_sec`, `max_daily_sec`, `tz_min`, `catch_up`, `schedules` | the updated system |
+| `PUT /api/devices/{id}/config` | any\* | any of `name`, `max_run_sec`, `max_daily_sec`, `tz_min`, `catch_up`, `schedules`, and `base_ver` (the `config.version` the caller saw; with `schedules`, a different current version gives 409 "changed by someone else") | the updated system |
 | `PUT /api/devices/{id}/notifications` | any | `{"enabled":true\|false}` | the system. **Only changes the caller's own setting** |
 
 \* Non-admins may only send `schedules`. `name`, `max_run_sec`, `max_daily_sec`, `tz_min`, `catch_up` give 403.
@@ -94,7 +94,10 @@ A 200 means "sent", not "done": watch `command.status`. If the controller's dail
 **Config rules.** `max_run_sec` 10 to 14400; `max_daily_sec` 60 to 86400 (default 10800 = 3 h); at most 3 schedules;
 the enabled schedules that fall on the same weekday must add up to no more than `max_daily_sec`; each `{"en","days","h","m","dur"}` with `dur` at most
 `max_run_sec`; an enabled schedule needs at least one day; `tz_min` -720 to 840 (India = 330). A `schedules` list replaces
-the whole list. Every successful change raises `config.version` and is pushed to the controller.
+the whole list. Enabled schedules must not overlap (same start, or one still running when the next starts, also across midnight and the
+week end): 422 naming the two. Names are trimmed and cannot be empty or contain control characters. Every successful change raises `config.version`
+and is pushed to the controller; versions are based on the clock (always higher than any before, even after a restored backup), so treat them as
+opaque numbers. Reading, checking and writing happen in one database transaction, so two saves at the same time cannot undo each other's safety settings.
 
 ## Users (admin only)
 
@@ -120,7 +123,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.6","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.7","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

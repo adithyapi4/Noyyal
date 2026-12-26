@@ -15,6 +15,10 @@ id="${2:-}"
 
 [[ "$id" =~ ^g[0-9a-f]{8}$ ]] || { echo "bad device id" >&2; exit 2; }
 
+# Only one run at a time: two overlapping runs could each rewrite the password file and lose a change.
+exec 9>/run/garden-broker-user.lock
+flock -w 30 9 || { echo "another change is in progress" >&2; exit 3; }
+
 # A reload re-reads the password file but leaves already-connected clients connected.
 # When a login is replaced or removed we must also drop that client's open connection,
 # which needs a restart (controllers reconnect on their own within seconds).

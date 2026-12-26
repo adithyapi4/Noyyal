@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -192,7 +192,7 @@ def ip_ok(key):
         ip_fails.refund(key)
 
 
-# A password check is slow and needs 16 MB of memory, so only a few run at the same time.
+# A password check is slow and needs 32 MiB of memory, so only a few run at the same time.
 _verify_slots = threading.BoundedSemaphore(4)
 
 
@@ -301,7 +301,15 @@ class Bridge:
                 log.warning("Discarded a malformed status report from %s", dev)
                 return
             ts = state.get("ts")
-            reported = ts if isinstance(ts, (int, float)) and abs(ts - now) < 300 else now
+            numeric = isinstance(ts, (int, float)) and not isinstance(ts, bool)
+            if numeric and abs(ts - now) < 300:
+                reported = ts
+            elif msg.retain:
+                # A stored (retained) report from an earlier session, or one with no usable time:
+                # never present it as fresh. A real old time stays; no usable time means "unknown".
+                reported = ts if numeric and 0 < ts < now else None
+            else:
+                reported = now          # a live report whose clock is off: it is from just now
             self.states[dev] = (state, reported)
             old_fw, new_fw = self.fw_seen.get(dev), state.get("fw")
             if new_fw:
@@ -466,17 +474,50 @@ def _audit_ack(dev, entry):
         log.exception("Could not record a controller acknowledgement")
 
 
+_dropped_lock = threading.Lock()
+
+
 def _allow_event(dev_id):
     if event_limiter.allow(dev_id):
         return True
-    dropped_events[dev_id] = dropped_events.get(dev_id, 0) + 1
+    with _dropped_lock:
+        dropped_events[dev_id] = dropped_events.get(dev_id, 0) + 1
     return False
 
 
 notifier = push.Notifier(push.FcmSender(FCM_CREDENTIALS), _recipients, _drop_dead_token,
                          actor_of=bridge.actor_of, on_event=_audit_watering,
                          allow_event=_allow_event)
-bridge.on_report = notifier.feed
+def _on_report(dev, state, reported):
+    notifier.feed(dev, state, reported)
+    _heal_config_version(dev, state)
+
+
+def _heal_config_version(dev, state):
+    """A controller that runs a configuration NEWER than the database knows (the database was restored
+    from a backup): move the version past it and publish the stored settings again, so the controller
+    takes them and the app does not show a wrong "applied"."""
+    try:
+        v = state.get("cfgVer")
+        if not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32:
+            return
+        with db.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT * FROM devices WHERE id=?", (dev,)).fetchone()
+            if not row or v <= row["cfg_ver"]:
+                return
+            con.execute("UPDATE devices SET cfg_ver=? WHERE id=?",
+                        (logic.next_config_version(v, time.time()), dev))
+            row = con.execute("SELECT * FROM devices WHERE id=?", (dev,)).fetchone()
+        log.warning("Controller %s runs configuration version %s, newer than the database: "
+                    "publishing the stored settings again", dev, v)
+        bridge.publish_config(row)
+        audit("system", "config_version_healed", dev, **{"from": v, "to": row["cfg_ver"]})
+    except Exception:
+        log.exception("Could not reconcile the configuration version of %s", dev)
+
+
+bridge.on_report = _on_report
 bridge.on_forget = notifier.forget
 bridge.on_ack = _audit_ack
 bridge.on_firmware = lambda dev, old, new: audit("controller", "firmware_changed", dev,
@@ -504,8 +545,9 @@ _stop_purge = threading.Event()
 
 def _report_dropped_events():
     """Write one line per system whose watering events were held back by the hourly limit."""
-    counts = dict(dropped_events)
-    dropped_events.clear()
+    with _dropped_lock:
+        counts = dict(dropped_events)
+        dropped_events.clear()
     for dev_id, n in counts.items():
         with db.connect() as con:
             row = con.execute("SELECT name FROM devices WHERE id=?", (dev_id,)).fetchone()
@@ -518,6 +560,7 @@ def _purge_audit():
             db.audit_purge(con, time.time() - AUDIT_KEEP_DAYS * 86400)
             db.audit_trim(con, AUDIT_MAX_ROWS)
             db.purge_known_ips(con, time.time() - KNOWN_IP_DAYS * 86400)
+            db.purge_refresh_tokens(con, time.time())
     except Exception:
         log.exception("Could not remove old activity log lines")
     n = unknown_name_log.flush()
@@ -527,8 +570,14 @@ def _purge_audit():
 
 def _purge_loop():
     while not _stop_purge.wait(3600):           # every hour, so a long-running service stays tidy
-        _purge_audit()
-        _report_dropped_events()
+        # One failing step (for example "database is locked") must not end this thread for good:
+        # the size cap of the activity log depends on it.
+        for step in (_purge_audit, _report_dropped_events):
+            try:
+                step()
+            except Exception:
+                log.exception("Hourly clean-up step %s failed; it will be tried again next hour",
+                              step.__name__)
 
 
 @asynccontextmanager
@@ -567,6 +616,10 @@ class RefreshIn(BaseModel):
     refresh_token: str = Field(min_length=10, max_length=200)
 
 
+class LogoutIn(RefreshIn):
+    push_token: str | None = Field(default=None, min_length=20, max_length=4096)
+
+
 class DeviceCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=40)
 
@@ -593,6 +646,9 @@ class ConfigIn(BaseModel):
     tz_min: int | None = Field(default=None, ge=-720, le=840)
     catch_up: bool | None = None
     schedules: list[ScheduleIn] | None = Field(default=None, max_length=logic.MAX_SCHEDULES)
+    # The configuration version the app was showing when the person pressed Save. If someone else
+    # changed the schedules since, the save is refused (409) instead of overwriting their change.
+    base_ver: int | None = Field(default=None, ge=0)
 
 
 class PushTokenIn(BaseModel):
@@ -626,6 +682,9 @@ def _sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+REFRESH_GRACE_SEC = 30
+
+
 def issue_tokens(con, user_id):
     now = int(time.time())
     access = jwt.encode({"sub": str(user_id), "iat": now, "exp": now + ACCESS_TTL,
@@ -633,6 +692,7 @@ def issue_tokens(con, user_id):
     refresh = secrets.token_urlsafe(32)
     con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
                 (_sha256(refresh), user_id, now + REFRESH_TTL))
+    db.trim_refresh_tokens(con, user_id)
     return {"access_token": access, "refresh_token": refresh,
             "token_type": "bearer", "expires_in": ACCESS_TTL}
 
@@ -739,12 +799,15 @@ def refresh(body: RefreshIn, request: Request):
     refuse_if_blocked(client_ip(request))
     token_hash = _sha256(body.refresh_token)
     with db.connect() as con:
+        now = time.time()
         row = con.execute("SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=?",
                           (token_hash,)).fetchone()
-        if not row or row["expires_at"] < time.time():
+        if not row or row["expires_at"] < now:
             raise HTTPException(401, "Session expired")
-        # Only the request whose DELETE really removes the row may continue (no double use).
-        if con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (token_hash,)).rowcount != 1:
+        # Rotate: the used token stays valid for REFRESH_GRACE_SEC more seconds only, so that a phone
+        # whose answer got lost on a weak connection can ask again instead of being signed out.
+        if con.execute("UPDATE refresh_tokens SET expires_at=? WHERE token_hash=?",
+                       (min(row["expires_at"], int(now) + REFRESH_GRACE_SEC), token_hash)).rowcount != 1:
             raise HTTPException(401, "Session expired")
         tokens = issue_tokens(con, row["user_id"])
     note_known_address(client_ip(request))
@@ -752,9 +815,15 @@ def refresh(body: RefreshIn, request: Request):
 
 
 @app.post("/api/logout", status_code=204)
-def logout(body: RefreshIn):
+def logout(body: LogoutIn):
+    th = _sha256(body.refresh_token)
     with db.connect() as con:
-        con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (_sha256(body.refresh_token),))
+        row = con.execute("SELECT user_id FROM refresh_tokens WHERE token_hash=?", (th,)).fetchone()
+        if row and body.push_token:
+            # Signing out also stops this phone's notifications, even if the earlier
+            # "unregister" call could not get through.
+            db.remove_push_token(con, body.push_token, row["user_id"])
+        con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (th,))
     return Response(status_code=204)
 
 
@@ -879,7 +948,13 @@ def delete_device(dev_id: str, user=Depends(require_admin)):
     try:
         # 3. Remove its broker login. The helper restarts the broker, which also
         #    disconnects the controller if it is still connected.
-        broker_user("del", dev_id)
+        try:
+            broker_user("del", dev_id)
+        except HTTPException:
+            audit(user["username"], "system_login_left_behind", name=row["name"], id=dev_id)
+            raise HTTPException(
+                502, f"The system was removed, but its broker login could not be removed. "
+                     f"On the server run: sudo {BROKER_HELPER} del {dev_id}")
     finally:
         # 4. Clear every retained message left behind (config, state, online).
         bridge.clear_device(dev_id)
@@ -925,7 +1000,7 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
 @app.put("/api/devices/{dev_id}/config")
 def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
     rate_limit_user(user)
-    row = get_device(user, dev_id)
+    get_device(user, dev_id)                        # 404 for unknown or hidden systems
     # Everyone who can see a system may edit its schedules. The safety cap
     # (maximum water time), the name and the timezone are admin-only.
     if not user["is_admin"] and (body.name is not None or body.max_run_sec is not None
@@ -933,25 +1008,35 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
                                  or body.tz_min is not None or body.catch_up is not None):
         raise HTTPException(403, "Only an admin can change the name, maximum water time, "
                                  "maximum water per day, timezone or catch-up setting")
-    name = valid_name(body.name) if body.name is not None else row["name"]
-    max_run = body.max_run_sec if body.max_run_sec is not None else row["max_run_sec"]
-    max_daily = body.max_daily_sec if body.max_daily_sec is not None else row["max_daily_sec"]
-    tz_min = body.tz_min if body.tz_min is not None else row["tz_min"]
-    catch_up = body.catch_up if body.catch_up is not None else bool(row["catch_up"])
-    schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
-                 else json.loads(row["schedules"]))
-    try:
-        clean = logic.validate_config(max_run, tz_min, schedules, max_daily)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc))
+    new_name = valid_name(body.name) if body.name is not None else None
     with db.connect() as con:
+        # Read, check and write in ONE transaction: another save cannot slip in between and then be
+        # undone (for example an admin's lower maximum water time restored by a schedule edit).
+        con.execute("BEGIN IMMEDIATE")
+        old = db.get_visible_device(con, user, dev_id)
+        if not old:
+            raise HTTPException(404, "Unknown system")
+        if body.schedules is not None and body.base_ver is not None and body.base_ver != old["cfg_ver"]:
+            raise HTTPException(409, "These settings were changed by someone else in the meantime. "
+                                     "The latest settings are shown now: check them and save again")
+        name = new_name if new_name is not None else old["name"]
+        max_run = body.max_run_sec if body.max_run_sec is not None else old["max_run_sec"]
+        max_daily = body.max_daily_sec if body.max_daily_sec is not None else old["max_daily_sec"]
+        tz_min = body.tz_min if body.tz_min is not None else old["tz_min"]
+        catch_up = body.catch_up if body.catch_up is not None else bool(old["catch_up"])
+        schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
+                     else json.loads(old["schedules"]))
+        try:
+            clean = logic.validate_config(max_run, tz_min, schedules, max_daily)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
         con.execute(
             "UPDATE devices SET name=?, max_run_sec=?, max_daily_sec=?, tz_min=?, schedules=?, catch_up=?, "
-            "cfg_ver=cfg_ver+1 WHERE id=?",
+            "cfg_ver=? WHERE id=?",
             (name, clean["max_run_sec"], clean["max_daily_sec"], clean["tz_min"],
-             json.dumps(clean["schedules"]), 1 if catch_up else 0, dev_id))
-    old = row
-    row = get_device(user, dev_id)
+             json.dumps(clean["schedules"]), 1 if catch_up else 0,
+             logic.next_config_version(old["cfg_ver"], time.time()), dev_id))
+        row = db.get_visible_device(con, user, dev_id)
     changed = []
     for key, label in (("name", "name"), ("max_run_sec", "maximum water time"),
                        ("max_daily_sec", "maximum water per day"),
@@ -969,6 +1054,7 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
 @app.post("/api/push-token", status_code=204)
 def register_push_token(body: PushTokenIn, user=Depends(current_user)):
     """The app registers this phone so it can receive watering notifications."""
+    rate_limit_user(user)
     with db.connect() as con:
         db.save_push_token(con, user["id"], body.token, int(time.time()))
     return Response(status_code=204)
@@ -976,6 +1062,7 @@ def register_push_token(body: PushTokenIn, user=Depends(current_user)):
 
 @app.post("/api/push-token/unregister", status_code=204)
 def unregister_push_token(body: PushTokenIn, user=Depends(current_user)):
+    rate_limit_user(user)
     with db.connect() as con:
         db.remove_push_token(con, body.token, user["id"])
     return Response(status_code=204)
@@ -985,6 +1072,7 @@ def unregister_push_token(body: PushTokenIn, user=Depends(current_user)):
 def set_notifications(dev_id: str, body: NotifyIn, user=Depends(current_user)):
     """Switch notifications for one system on or off, for the signed-in user only.
     There is deliberately no way to change this for someone else, admin or not."""
+    rate_limit_user(user)
     row = get_device(user, dev_id)
     with db.connect() as con:
         db.set_notify(con, user["id"], dev_id, body.enabled)
@@ -1101,6 +1189,7 @@ def reset_password(user_id: int, body: PasswordResetIn, admin=Depends(require_ad
         con.execute("UPDATE users SET pw_hash=? WHERE id=?",
                     (logic.hash_password(body.new_password), user_id))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user_id,))
+        db.remove_all_push_tokens(con, user_id)       # a reset cuts off everything: notifications too
     audit(admin["username"], "user_password_reset", user=target)
     return Response(status_code=204)
 

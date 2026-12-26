@@ -218,6 +218,10 @@ def cmd_flash(a):
             os.environ.get("GARDEN_MQTT_USER", "backend"), os.environ.get("GARDEN_MQTT_PASS", ""))
     try:
         size = flash.check_firmware(a.firmware)
+        pubkey = a.pubkey or os.environ.get("GARDEN_SIGN_PUBKEY")
+        if pubkey:
+            flash.verify_signature(a.firmware, pubkey)
+            print(f"Signature OK ({pubkey})")
 
         if not mqtt[3]:
             raise flash.FlashError("GARDEN_MQTT_PASS is not set in /etc/garden/backend.env (needed to open the "
@@ -307,6 +311,8 @@ def main():
     f.add_argument("firmware", help="the signed file, <sketch>.ino.bin.signed (docs/05)")
     f.add_argument("--ip", help="the controller's LAN address (default: look it up)")
     f.add_argument("--espota", help="path to espota.py")
+    f.add_argument("--pubkey", help="your signing PUBLIC key (PEM): check the file's signature before flashing "
+                                    "(or set GARDEN_SIGN_PUBKEY)")
     f.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     f.add_argument("--dry-run", action="store_true", help="run every check, but do not upload")
     f.set_defaults(fn=cmd_flash)

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.7
+Seventh round of review fixes: **backend, firmware (now 1.0.7) and app**. Upgrade steps: docs/03 ("Updating from 1.0.6 to 1.0.7"). You have not flashed a controller yet, so flash this build first.
+* **Concurrent settings saves:** a schedule save could silently restore an admin's older maximum water time. Reading, checking and writing are now one transaction. The app sends the version it saw (`base_ver`); if someone else saved first, the save is refused (409) and the screen reloads.
+* **Settings versions:** based on the clock (always above any earlier number, even after restoring an old backup). The controller now ignores any version that is not newer than its own (an old retained setting can no longer replace a newer one). If a controller reports a newer version than the database knows (restored backup), the backend moves past it and sends the stored settings again.
+* **Overlapping schedules** (same start, or one still running when the next starts, across midnight and the week end) are refused with a message naming both; the controller would have skipped the later one silently.
+* **Sessions:** a rotated refresh token stays valid for 30 more seconds, so a lost answer on a weak connection no longer signs the user out; at most 20 refresh tokens per user; expired ones are purged hourly.
+* **Notifications:** a password reset removes the user's push tokens; signing out sends the phone's token so the server drops it even if the separate call failed; the three notification endpoints are rate-limited like the others.
+* **Stored (retained) status reports** with no usable time are no longer shown as fresh: the valve shows as unknown until the controller reports live.
+* **Hourly clean-up thread** can no longer die from one error (it keeps the activity-log size cap and known-address purge running); the dropped-events counter has a lock.
+* **Deleting a system:** if its broker login cannot be removed, the admin gets the exact command to run, and an audit line is written; the delete dialog says an offline controller keeps its stored schedules.
+* **Names** are trimmed, and cannot be empty or contain control characters (since 1.0.6).
+* **Broker helper** takes a lock (two overlapping runs cannot lose a change); service gets `MemoryMax=512M`; stale "16 MB" comments corrected (it is 32 MiB per password check).
+* **Optional signature check on the server:** `noyyal-admin flash ... --pubkey public.key` (or `GARDEN_SIGN_PUBKEY`) verifies the RSA signature before opening the update window. The size check now follows the real layout of signed files (signature, then its length).
+* **Dependencies:** raised the minimum versions (PyJWT 2.10.1, FastAPI 0.115.6, ...). Backup archive is created under `umask 077`. docs/03: the activity log is explained as a record, not tamper-proof evidence; `hidepid=2` is recommended with a FreePBX check.
+* Not changed (by choice): refresh-token reuse detection (a lost answer would look like theft), password rules (10 characters minimum), keeping the daily water budget across a power cut, the `max_connections` limit on a trusted LAN.
+
 ## 1.0.6
 Sixth round of review fixes. **The firmware changes (now 1.0.6) and the backend changes.** You have not flashed any controller yet, so flash this build first; the app is unchanged. Upgrade steps for an existing 1.0.5 install: docs/03 ("Updating from 1.0.5 to 1.0.6").
 * **Firmware, replay protection:** Start and network-update commands must carry a proper id (letters/digits, up to 16), and each id is accepted once (the last 16 are remembered in RAM). A repeated copy of a command is ignored, so it cannot reopen the valve after it was stopped.

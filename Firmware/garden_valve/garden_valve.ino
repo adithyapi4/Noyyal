@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.6"
+#define FW_VERSION "1.0.7"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -445,7 +445,9 @@ void handleCmd(JsonDocument &d) {
 
 void handleConfig(JsonDocument &d) {
   uint32_t ver = d["ver"] | 0u;
-  if (ver != 0 && ver == cfg.ver) return;   // already applied
+  // Versions only go up (the backend bases them on the clock): the same one is already applied,
+  // and an older one must never replace a newer one. Version 0 (no version) is always accepted.
+  if (ver != 0 && ver <= cfg.ver) return;
   applyConfigJson(d);
   saveConfig();
   Serial.printf("Config v%u applied (maxRunSec=%u)\n", cfg.ver, cfg.maxRunSec);

@@ -23,13 +23,13 @@ class FlashError(Exception):
 
 
 def signature_length(data_tail):
-    """Length of the signature block at the end of a signed image (including its 4-byte length),
-    or None when the file does not end like one. Layout written by the ESP8266 core's
-    signing.py:  <image> <RSA signature> <uint32 little-endian: signature length + 4>."""
+    """Length of the signature block at the end of a signed image (the signature plus its 4-byte
+    length field), or None when the file does not end like one. Layout written by the ESP8266
+    core's signing.py:  <image> <RSA signature> <uint32 little-endian: signature length>."""
     if len(data_tail) < 4:
         return None
-    (total,) = struct.unpack("<L", data_tail[-4:])
-    return total if 4 + 64 <= total <= 4 + 1024 else None     # RSA 512 to 8192 bit keys
+    (siglen,) = struct.unpack("<L", data_tail[-4:])
+    return siglen + 4 if 64 <= siglen <= 1024 else None        # RSA 512 to 8192 bit keys
 
 
 def check_firmware(path):
@@ -65,6 +65,36 @@ def check_firmware(path):
         raise FlashError("This does not look like an ESP8266 firmware image "
                          "(it should start with byte 0xE9).")
     return size
+
+
+def verify_signature(path, pubkey_path):
+    """Optional: check the RSA-SHA256 signature of a signed image against YOUR public key
+    (the same PEM that sign_key.h was made from), so a file signed with the wrong key is caught
+    here instead of failing on the controller. Nothing is changed on failure of this check
+    other than refusing to continue; the controller still verifies the signature itself."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    except ImportError:
+        raise FlashError("The 'cryptography' package is needed to check the signature (it comes with "
+                         "PyJWT[crypto] in the backend's virtual environment: run this tool with that python).")
+    try:
+        key = serialization.load_pem_public_key(pathlib.Path(pubkey_path).read_bytes())
+    except (OSError, ValueError) as e:
+        raise FlashError(f"Cannot read the public key {pubkey_path}: {e}")
+    if not isinstance(key, rsa.RSAPublicKey):
+        raise FlashError(f"{pubkey_path} is not an RSA public key.")
+    data = pathlib.Path(path).read_bytes()
+    sig_bytes = key.key_size // 8
+    if len(data) < sig_bytes + 4 + MIN_FIRMWARE_BYTES:
+        raise FlashError("This file is too short to be signed with that key (a different key size?).")
+    image, sig = data[:-(sig_bytes + 4)], data[-(sig_bytes + 4):-4]
+    try:
+        key.verify(sig, image, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        raise FlashError("The signature in this file does NOT match your public key. It was signed "
+                         "with another key, or the file was changed after signing. Not flashing.")
 
 
 def check_target_ip(text):

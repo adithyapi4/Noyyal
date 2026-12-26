@@ -159,6 +159,26 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
             raise ValueError(f"{label}: duration {dur} s is more than the "
                              f"maximum water time ({max_run} s)")
         clean.append({"en": en, "days": days, "h": hour, "m": minute, "dur": dur})
+    # Two schedules must not run at the same time: the controller starts only one valve run at a
+    # time, so the later one would be skipped without a word. (Weeks wrap, so Saturday 23:50 for
+    # 20 minutes also collides with Sunday 00:00.)
+    active = [(i, c) for i, c in enumerate(clean, 1) if c["en"]]
+    for a in range(len(active)):
+        for b in range(a + 1, len(active)):
+            (ia, ca), (ib, cb) = active[a], active[b]
+            for da_ in range(7):
+                if not ca["days"] & (1 << da_):
+                    continue
+                for db_day in range(7):
+                    if not cb["days"] & (1 << db_day):
+                        continue
+                    sa = da_ * 86400 + (ca["h"] * 60 + ca["m"]) * 60
+                    sb = db_day * 86400 + (cb["h"] * 60 + cb["m"]) * 60
+                    if _overlap_error(ia, sa, ca["dur"], ib, sb, cb["dur"]):
+                        raise ValueError(
+                            f"Schedule {ia} ({ca['h']:02d}:{ca['m']:02d}, {ca['dur']} s) and schedule {ib} "
+                            f"({cb['h']:02d}:{cb['m']:02d}, {cb['dur']} s) overlap. The controller waters one "
+                            "run at a time, so the later one would be skipped. Start it after the earlier one ends.")
     for wday, dayname in enumerate(("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
                                     "Friday", "Saturday")):
         total = sum(c["dur"] for c in clean if c["en"] and c["days"] & (1 << wday))
@@ -166,6 +186,20 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
             raise ValueError(f"The schedules add up to {total} s on {dayname}, more than the "
                              f"maximum water per 24 hours ({max_daily} s)")
     return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean, "max_daily_sec": max_daily}
+
+
+def next_config_version(old, now):
+    """Version number for a changed configuration: always higher than the old one, and based on the
+    clock so that even after a database restore it is higher than any number issued before."""
+    return max(int(old) + 1, int(now))
+
+
+def _overlap_error(label_a, sa, da, label_b, sb, db_):
+    week = 7 * 86400
+    delta = (sb - sa) % week
+    if delta < da or (week - delta) < db_:
+        return True
+    return False
 
 
 def device_config_payload(ver, max_run_sec, tz_min, schedules, catch_up=False,
@@ -197,10 +231,13 @@ def build_status(state, online, reported_at, cfg_ver, now):
     valve = state.get("valve")
     remaining = 0
     if valve == "on":
-        age = max(0.0, now - reported_at) if reported_at else 0.0
-        remaining = max(0, int(round(state.get("remainingSec", 0) - age)))
-        if remaining == 0:
-            valve = "off"      # the device's own timer has closed it by now
+        if reported_at is None:
+            valve = None       # a stored report of unknown age: do not claim the valve is open
+        else:
+            age = max(0.0, now - reported_at) if reported_at else 0.0
+            remaining = max(0, int(round(state.get("remainingSec", 0) - age)))
+            if remaining == 0:
+                valve = "off"  # the device's own timer has closed it by now
     out.update(
         valve=valve,
         source=state.get("src") if valve == "on" else None,
@@ -378,6 +415,12 @@ def audit_line(row, now):
     elif a == "password_change_failed":
         kind, text = "security", f"Wrong current password when {who} tried to change it" + (
             f" (from {d['ip']})" if d.get("ip") else "")
+    elif a == "config_version_healed":
+        kind, text = "security", (f"{name or 'A system'} ran newer settings than the database knows "
+                                  "(a restored backup?): the stored settings were sent again")
+    elif a == "system_login_left_behind":
+        kind, text = "security", (f"System {name or ''} was removed, but its broker login could not be removed "
+                                  f"(run: garden-broker-user del {d.get('id', '?')})")
     elif a == "login_no_address":
         kind, text = "security", (f"{d.get('count', '?')} sign-in(s) arrived without a client address, "
                                   "so per-address limits did not apply (check the Funnel/proxy set-up)")

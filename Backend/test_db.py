@@ -206,3 +206,71 @@ class KnownAddressAndTrimTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round7Db(Base):
+    def test_refresh_tokens_are_capped_per_user(self):
+        with db.connect() as con:
+            u = add_user(con, "a")
+            v = add_user(con, "b")
+            for i in range(db.MAX_REFRESH_TOKENS_PER_USER + 5):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
+                            (f"t{i}", u["id"], 9e9))
+                db.trim_refresh_tokens(con, u["id"])
+            con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES ('other', ?, 9e9)", (v["id"],))
+            db.trim_refresh_tokens(con, v["id"])
+            mine = [r["token_hash"] for r in con.execute("SELECT token_hash FROM refresh_tokens WHERE user_id=?", (u["id"],))]
+        self.assertEqual(len(mine), db.MAX_REFRESH_TOKENS_PER_USER)
+        self.assertIn(f"t{db.MAX_REFRESH_TOKENS_PER_USER + 4}", mine)      # the newest stay
+        self.assertNotIn("t0", mine)
+
+    def test_expired_refresh_tokens_are_purged(self):
+        with db.connect() as con:
+            u = add_user(con, "a")
+            con.execute("INSERT INTO refresh_tokens VALUES ('old', ?, 100)", (u["id"],))
+            con.execute("INSERT INTO refresh_tokens VALUES ('new', ?, 900)", (u["id"],))
+            db.purge_refresh_tokens(con, 500)
+            left = [r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")]
+        self.assertEqual(left, ["new"])
+
+    def test_all_push_tokens_of_a_user_can_be_removed(self):
+        with db.connect() as con:
+            u = add_user(con, "a")
+            v = add_user(con, "b")
+            db.save_push_token(con, u["id"], "x" * 30, 1)
+            db.save_push_token(con, u["id"], "y" * 30, 2)
+            db.save_push_token(con, v["id"], "z" * 30, 3)
+            self.assertEqual(db.remove_all_push_tokens(con, u["id"]), 2)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 1)
+
+    def test_save_inside_one_transaction_sees_the_latest_row(self):
+        """The config save reads and writes in one BEGIN IMMEDIATE transaction: a second writer waits
+        and then works from the row the first one wrote (it cannot restore an old value)."""
+        import threading
+        with db.connect() as con:
+            add_device(con, "g1")
+        order = []
+        gate = threading.Event()
+
+        def admin():
+            with db.connect() as con:
+                con.execute("BEGIN IMMEDIATE")
+                gate.set()
+                import time
+                time.sleep(0.3)
+                con.execute("UPDATE devices SET max_run_sec=120 WHERE id='g1'")
+            order.append("admin")
+
+        def user():
+            gate.wait()
+            with db.connect() as con:
+                con.execute("BEGIN IMMEDIATE")          # waits for the admin
+                row = con.execute("SELECT max_run_sec FROM devices WHERE id='g1'").fetchone()
+                con.execute("UPDATE devices SET max_run_sec=? WHERE id='g1'", (row["max_run_sec"],))
+            order.append("user")
+
+        t1, t2 = threading.Thread(target=admin), threading.Thread(target=user)
+        t1.start(); t2.start(); t1.join(); t2.join()
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT max_run_sec FROM devices").fetchone()[0], 120)
+        self.assertEqual(order, ["admin", "user"])

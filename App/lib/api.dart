@@ -53,11 +53,15 @@ class Api {
     signedIn.value = true;
   }
 
-  Future<void> logout() async {
+  Future<void> logout({String? pushToken}) async {
     final token = _refresh;
     if (token != null && baseUrl != null) {
       try {
-        await _send('POST', '/api/logout', body: {'refresh_token': token}, auth: false);
+        // The push token goes along so the server also stops notifications for this phone, even if
+        // the separate "unregister" call could not get through.
+        await _send('POST', '/api/logout',
+            body: {'refresh_token': token, if (pushToken != null) 'push_token': pushToken},
+            auth: false);
       } catch (_) {
         // signing out locally is enough if the server is unreachable
       }
@@ -259,8 +263,12 @@ class Api {
       int? maxRunSec,
       int? maxDailySec,
       bool? catchUp,
-      List<Schedule>? schedules}) async {
+      List<Schedule>? schedules,
+      int? baseVer}) async {
     final body = <String, dynamic>{
+      // The settings version the screen was showing: the server refuses the save (409) if someone
+      // else changed the schedules since, instead of overwriting their change.
+      if (schedules != null && baseVer != null) 'base_ver': baseVer,
       if (name != null) 'name': name,
       if (maxRunSec != null) 'max_run_sec': maxRunSec,
       if (maxDailySec != null) 'max_daily_sec': maxDailySec,

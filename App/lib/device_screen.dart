@@ -109,7 +109,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
               maxRunSec: maxRunSec,
               maxDailySec: maxDailySec,
               catchUp: catchUp,
-              schedules: schedules);
+              schedules: schedules,
+              baseVer: _d.config.version);
       if (mounted) {
         setState(() {
           _d = d;
@@ -119,6 +120,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
       }
     } on ApiException catch (e) {
       _snack(e.message);
+      if (e.status == 409) await _refresh(); // someone else saved first: show their settings
     } finally {
       if (mounted) setState(() => _busy = false);
     }

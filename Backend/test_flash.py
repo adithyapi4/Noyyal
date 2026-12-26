@@ -6,16 +6,74 @@ import unittest
 import flash
 
 
-def write(tmp, name, size, first=b"\xe9", sig=260):
+def write(tmp, name, size, first=b"\xe9", sig=256):
     """A fake image of `size` bytes of firmware followed by a fake signature block of `sig` bytes
-    (the last 4 bytes hold sig, like the ESP8266 core's signing.py writes it)."""
+    (then a 4-byte little-endian length of the signature, as the ESP8266 core's signing.py writes it:
+    <image> <signature> <uint32 signature length>)."""
     import struct
     path = os.path.join(tmp, name)
     with open(path, "wb") as f:
         f.write(first + b"\x00" * (size - 1))
         if sig:
-            f.write(b"\x5a" * (sig - 4) + struct.pack("<L", sig))
+            f.write(b"\x5a" * sig + struct.pack("<L", sig))
     return path
+
+
+class SignatureCheck(unittest.TestCase):
+    """verify_signature against a real RSA signature made the way signing.py does (SHA-256, PKCS#1 v1.5)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        try:
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        except ImportError:
+            self.skipTest("cryptography not installed")
+        import struct
+        self.rsa, self.ser, self.hashes, self.padding, self.struct = rsa, serialization, hashes, padding, struct
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.image = b"\xe9" + os.urandom(200_000)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _pub(self, key, name):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "wb") as f:
+            f.write(key.public_key().public_bytes(self.ser.Encoding.PEM,
+                                                  self.ser.PublicFormat.SubjectPublicKeyInfo))
+        return path
+
+    def _signed(self, key, image=None):
+        image = image or self.image
+        sig = key.sign(image, self.padding.PKCS1v15(), self.hashes.SHA256())
+        path = os.path.join(self.tmp.name, "fw.bin.signed")
+        with open(path, "wb") as f:
+            f.write(image + sig + self.struct.pack("<L", len(sig)))
+        return path
+
+    def test_good_signature_passes(self):
+        flash.verify_signature(self._signed(self.key), self._pub(self.key, "pub.pem"))
+
+    def test_wrong_key_is_refused(self):
+        other = self.rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with self.assertRaises(flash.FlashError) as cm:
+            flash.verify_signature(self._signed(other), self._pub(self.key, "pub.pem"))
+        self.assertIn("does NOT match", str(cm.exception))
+
+    def test_changed_file_is_refused(self):
+        path = self._signed(self.key)
+        data = bytearray(open(path, "rb").read())
+        data[1000] ^= 1
+        open(path, "wb").write(bytes(data))
+        with self.assertRaises(flash.FlashError):
+            flash.verify_signature(path, self._pub(self.key, "pub.pem"))
+
+    def test_bad_key_file(self):
+        bad = os.path.join(self.tmp.name, "bad.pem")
+        open(bad, "w").write("not a key")
+        with self.assertRaises(flash.FlashError):
+            flash.verify_signature(self._signed(self.key), bad)
 
 
 class Firmware(unittest.TestCase):
@@ -58,8 +116,8 @@ class Firmware(unittest.TestCase):
 
     def test_signature_length_reader(self):
         import struct
-        self.assertEqual(flash.signature_length(struct.pack("<L", 260)), 260)
-        for bad in (0, 3, 67, 1029, 2 ** 31):
+        self.assertEqual(flash.signature_length(struct.pack("<L", 256)), 260)   # signature + length field
+        for bad in (0, 3, 63, 1025, 2 ** 31):
             self.assertIsNone(flash.signature_length(struct.pack("<L", bad)), msg=bad)
         self.assertIsNone(flash.signature_length(b"ab"))
 

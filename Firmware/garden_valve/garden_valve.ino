@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.27"
+#define FW_VERSION "1.0.28"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -189,7 +189,7 @@ uint8_t nRuns = 0;
 // The ESP8266 keeps its RTC user memory through crashes, watchdog resets, the reset button and update
 // reboots (not through a power cut). Without this a crash or brownout loop started every boot with an
 // empty budget. Time while the board is down counts as zero, so the budget is never too generous.
-const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.27: an older copy is ignored once)
+const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.28: an older copy is ignored once)
 const uint32_t RTC_BLOCK = 0;                // first 4-byte block of the user area (it has 128)
 uint32_t pendingSec = 0;                     // > 0 while the valve is open: the planned length of that run
 
@@ -297,6 +297,12 @@ void publishState() {
   mqtt.publish(tState.c_str(), (const uint8_t*)buf, n, true);
 }
 
+// A manual Start right after a close is refused for this long: nobody waters for a second, and cycling the
+// relay and the valve that fast is only wear, water hammer and noise. (Schedules are exempt: they start at a fixed minute.)
+const uint32_t MIN_OFF_MS = 10000;
+uint32_t lastCloseMs = 0;
+bool     closedOnce  = false;
+
 // Returns false (valve stays closed) when the daily limit has no useful time left.
 bool openValve(uint32_t durSec, const char* source) {
   // 0 (missing) or anything above the max water time is capped to the max water time
@@ -324,6 +330,8 @@ bool openValve(uint32_t durSec, const char* source) {
 void closeValve(const char* why) {
   relayWrite(false);
   if (valveOn) {
+    lastCloseMs = millis();
+    closedOnce  = true;
     pendingSec = 0;
     recordRun((millis() - openedAt + 999) / 1000);
     budgetSave();                            // also when the run was 0 s long: clears the "open" mark
@@ -376,15 +384,15 @@ void saveSettings() {
 // Applies a config JSON onto cfg, field by field, rejecting out-of-range values.
 void applyConfigJson(JsonVariantConst d) {
   uint32_t newVer = d["ver"] | 0u;           // a version of 0 never lowers the stored one (versions only go up)
-  if (newVer) cfg.ver = newVer;
+  bool allValid = true;                      // the version is taken over only if nothing had to be rejected
 
   uint32_t mr = d["maxRunSec"] | cfg.maxRunSec;
   if (mr >= MIN_MAX_RUN_SEC && mr <= HARD_CEILING_SEC) cfg.maxRunSec = mr;
-  else Serial.println("maxRunSec out of range, ignored");
+  else { allValid = false; Serial.println("maxRunSec out of range, ignored"); }
 
   uint32_t md = d["maxDailySec"] | cfg.maxDailySec;
   if (md >= MIN_MAX_DAILY_SEC && md <= MAX_MAX_DAILY_SEC) cfg.maxDailySec = md;
-  else Serial.println("maxDailySec out of range, ignored");
+  else { allValid = false; Serial.println("maxDailySec out of range, ignored"); }
 
   int tz = d["tzMin"] | cfg.tzMin;
   if (tz >= -720 && tz <= 840) cfg.tzMin = tz;
@@ -411,6 +419,7 @@ void applyConfigJson(JsonVariantConst d) {
         s.anchor = (uint16_t)anchor;
       } else if (every != 0) {
         s.en = false;                        // an interval we cannot trust: better no watering than every day
+        allValid = false;
         Serial.println("Schedule with an invalid interval disabled");
       }
       s.h    = (uint8_t)constrain(h, 0, 23);
@@ -418,6 +427,10 @@ void applyConfigJson(JsonVariantConst d) {
       s.dur  = (uint16_t)constrain(dur, 0, (int)HARD_CEILING_SEC);
     }
   }
+  // Reported as applied (and kept) only when every part was accepted: the app then never says "applied"
+  // while an old limit is still in force. (A rejected part leaves the old version, so the app shows "not applied".)
+  if (newVer && allValid) cfg.ver = newVer;
+  else if (newVer) Serial.println("Settings not fully accepted: the version stays as it was");
 }
 
 void saveConfig() {
@@ -531,6 +544,8 @@ void handleCmd(JsonDocument &d) {
       publishAck(id, c, false, "bad");
       return;
     }
+    if (dur < MIN_MAX_RUN_SEC) { publishAck(id, c, false, "too_short"); return; }
+    if (closedOnce && millis() - lastCloseMs < MIN_OFF_MS) { publishAck(id, c, false, "too_soon"); return; }
     if (!openValve(dur, "manual")) {
       publishAck(id, c, false, "daily_limit");
       return;

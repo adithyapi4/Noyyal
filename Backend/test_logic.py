@@ -661,6 +661,55 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round15Tests(unittest.TestCase):
+    def _ino(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve", "garden_valve.ino")
+        if not os.path.exists(path):
+            self.skipTest("the firmware folder is not here")
+        with open(path) as f:
+            return f.read()
+
+    def test_manual_start_has_a_minimum_length_and_off_time(self):
+        src = self._ino()
+        self.assertIn("const uint32_t MIN_OFF_MS = 10000;", src)
+        self.assertIn('"too_soon"', src)
+        self.assertIn('"too_short"', src)
+        manual = src.split('if (!strcmp(c, "on")) {')[1].split('} else if (!strcmp(c, "ota"))')[0]
+        self.assertIn("closedOnce && millis() - lastCloseMs < MIN_OFF_MS", manual)
+        # schedules call openValve directly and are exempt from the off time
+        self.assertNotIn("MIN_OFF_MS", src.split("void checkSchedules()")[1].split("// Wi-Fi + setup portal")[0])
+        # Stop is never limited
+        stop = src.split('} else if (!strcmp(c, "off")) {')[1].split('} else if (!strcmp(c, "status"))')[0]
+        self.assertNotIn("MIN_OFF_MS", stop)
+        self.assertIn("lastCloseMs = millis();", src.split("void closeValve")[1].split("void ")[0])
+
+    def test_the_server_refuses_a_start_under_ten_seconds(self):
+        import os
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")) as f:
+            src = f.read()
+        self.assertIn("duration_sec: int | None = Field(default=None, ge=logic.MIN_MAX_RUN_SEC", src)
+        self.assertEqual(logic.MIN_MAX_RUN_SEC, 10)
+        for reason in ("too_soon", "too_short"):
+            self.assertIn(reason, logic.REJECT_TEXT)
+
+    def test_the_config_version_is_taken_only_when_everything_was_accepted(self):
+        src = self._ino()
+        fn = src.split("void applyConfigJson")[1].split("void saveConfig")[0]
+        self.assertIn("if (newVer && allValid) cfg.ver = newVer;", fn)
+        self.assertNotIn("if (newVer) cfg.ver = newVer;", fn)
+        self.assertEqual(fn.count("allValid = false;"), 3)     # max run, max daily, invalid interval
+
+    def test_a_stop_has_room_next_to_slow_requests(self):
+        import os
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")) as f:
+            src = f.read()
+        self.assertIn("THREAD_POOL = 100", src)
+        self.assertIn("total_tokens = THREAD_POOL", src)
+        self.assertEqual(src.count("_verify_slots.acquire(timeout=3)"), 2)
+        self.assertNotIn("_verify_slots.acquire(timeout=10)", src)
+
+
 class Round14Tests(unittest.TestCase):
     def test_password_policy_rejects_characters_that_cannot_be_stored(self):
         with self.assertRaises(ValueError):

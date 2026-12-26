@@ -441,6 +441,8 @@ REJECT_TEXT = {
     "bad": "The controller could not understand the command.",
     "daily_limit": "The daily water limit (counted over the last 24 hours) is used up, so the controller did not start.",
     "valve_on": "The valve is open, so the controller did not open its update window.",
+    "too_soon": "The valve was closed a moment ago. Wait about 10 seconds, then start again.",
+    "too_short": "A run must be at least 10 seconds.",
     "no_key": "The controller could not read its sign_key.h, so it refuses network updates. Flash it over USB.",
     "restarting": "The controller is restarting to clear an old update window. Try again in a minute.",
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.28
+**Backend and firmware** (from the review of 1.0.27). The app is unchanged.
+* **No more rapid relay cycling.** The server refuses a Start shorter than 10 s (before: 1 s), and the controller refuses a manual Start within 10 s of the valve closing (`too_soon`) or shorter than 10 s (`too_short`). Schedules are exempt from the off time. Stop is never limited.
+* **The settings version is only taken over when every part was accepted** (firmware). Before, an out-of-range limit was ignored but the new version was still reported as applied, so the app could say "applied" while an old limit was in force. A rejected part now leaves the old version, so the app shows "not applied".
+* **A Stop no longer queues behind slow requests** (backend). The worker thread pool is 100 (was 40) and a login waits at most 3 s (was 10) for one of the 4 password-check slots, answering "server busy" otherwise.
+* docs/03: troubleshooting rows for a controller that lost the router's Wi-Fi (power-cycle it to get the setup page) and for the new 10 s rules.
+* Looked at and left alone: restarting after a long Wi-Fi loss (a restart loses the clock, so a router outage would skip waterings that the running controller still does), the sign-in lockout trade-off, personal names in the docs (only matter if the repo is published), the exact-minute schedule check, relay pulse at boot (float-off handles it).
+* To check on the server: a 5 KB publish to port 8883 as a controller must be refused (`message_size_limit` sits before the listeners; I could not test Mosquitto here).
+
 ## 1.0.27
 **Backend and firmware** (from the review of 1.0.26). The app is unchanged.
 * **Pinned libraries.** `requirements.txt` now pins `fastapi==0.165.0` and `starlette==1.10.0` (the pair the server runs, and all tests pass on it) and bounds the others below the next major version. Before, only lower bounds were given, so a fresh install could pick a newer FastAPI/Starlette combination that was reported to fail on every request.

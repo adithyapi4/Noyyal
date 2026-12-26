@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.27","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.28","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,21 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.27 to 1.0.28:** **backend and firmware** (the app is unchanged).
+1. Backend:
+   ```bash
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.28"
+   ```
+   The server now refuses a Start under 10 s, waits at most 3 s (was 10) for a free password slot, and keeps 100 worker threads (was 40) so a Stop never queues behind slow requests.
+2. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (D5 / LOW / float-off 1 / portal D6) and `noyyal-admin flash <id> /tmp/<file>.bin`. With the old firmware everything keeps working; only the 10 s off time and the version-after-validation fix need the new one.
+3. Check: start a 1-minute run, press Stop, and press Start again at once: the app says to wait about 10 seconds; after 10 s it starts. Schedules are not affected by the 10 s rule.
+
 **Updating from 1.0.26 to 1.0.27:** **backend and firmware** (the app is unchanged).
 1. Backend: copy the files, restart and run the tests:
    ```bash
@@ -366,6 +381,8 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 
 | Symptom | Likely cause and fix |
 |---|---|
+| A controller shows offline for a long time after you changed the router's Wi-Fi name or password | It keeps trying the old details and keeps watering from its stored schedules (its clock keeps running), but it never reopens its setup page by itself, on purpose: a restart would lose its clock and skip waterings. Power-cycle it (unplug, plug in): after about 4 minutes without a connection the `GardenValve-Setup` Wi-Fi appears, and you enter the new details (docs/06 step 6). |
+| "Wait about 10 seconds" / "A run must be at least 10 seconds" | New in 1.0.28: a manual Start is refused for 10 s after the valve closed, and a run shorter than 10 s is refused, to spare the relay and valve. |
 | App cannot sign in, "secure connection failed" | Funnel off or wrong address: check `tailscale funnel status` and `/api/health` from a phone on mobile data |
 | The service does not start after an update | Remove the hardening lines (`PrivateTmp`, `ProtectHome`, `ProtectControlGroups`) from `/etc/systemd/system/garden-backend.service` one at a time, then `sudo systemctl daemon-reload && sudo systemctl restart garden-backend`. Check `sudo journalctl -u garden-backend -n 30`. |
 | "Too many requests" in the app | One user sent more than 30 Start/settings requests in a minute (Stop is not counted there). Wait a minute |

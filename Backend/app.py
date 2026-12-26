@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.27"
+VERSION = "1.0.28"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -222,10 +222,12 @@ def check_password_counted(password, stored, ipk, throttle_obj, throttle_key):
 
 # A password check is slow and needs 32 MiB of memory, so only a few run at the same time.
 _verify_slots = threading.BoundedSemaphore(4)
+THREAD_POOL = 100
 
 
 def check_password(password, stored):
-    if not _verify_slots.acquire(timeout=10):
+    # A short wait only: a burst of logins must not keep worker threads (the same pool a Stop request uses) busy.
+    if not _verify_slots.acquire(timeout=3):
         raise HTTPException(503, "The server is busy, try again in a moment")
     try:
         return logic.verify_password(password, stored)
@@ -235,7 +237,7 @@ def check_password(password, stored):
 
 def hash_password(password):
     """Making a hash needs the same 32 MiB as checking one: share the same few slots."""
-    if not _verify_slots.acquire(timeout=10):
+    if not _verify_slots.acquire(timeout=3):
         raise HTTPException(503, "The server is busy, try again in a moment")
     try:
         return logic.hash_password(password)
@@ -687,6 +689,11 @@ async def lifespan(app):
         raise RuntimeError("GARDEN_JWT_SECRET must be set (at least 32 characters)")
     if not MQTT_PASS:
         raise RuntimeError("GARDEN_MQTT_PASS must be set")
+    try:    # room for a Stop next to slow requests (the default pool has 40 threads for every endpoint)
+        import anyio.to_thread
+        anyio.to_thread.current_default_thread_limiter().total_tokens = THREAD_POOL
+    except Exception:
+        log.warning("Could not enlarge the worker thread pool; the default stays")
     db.init()
     _purge_audit()
     threading.Thread(target=_purge_loop, name="audit-purge", daemon=True).start()
@@ -736,7 +743,7 @@ class DeviceCreateIn(BaseModel):
 
 class ValveIn(BaseModel):
     action: Literal["on", "off"]
-    duration_sec: int | None = Field(default=None, ge=1, le=logic.HARD_CEILING_SEC)
+    duration_sec: int | None = Field(default=None, ge=logic.MIN_MAX_RUN_SEC, le=logic.HARD_CEILING_SEC)
 
 
 class ScheduleIn(BaseModel):

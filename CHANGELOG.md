@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.19
+**Firmware and backend** (`garden_valve.ino`, `logic.py`). Nothing is flashed yet, so flash this one.
+* **Lower safety ceilings, built in:** no single run may be longer than **2 hours** (was 4) and the maximum water per day can be set to at most **6 hours** (was 24). The defaults are unchanged (15 minutes per run, 3 hours per day). The firmware refuses anything above these, whatever the server sends, so one bad config message cannot undo the protection. The server has the same two numbers, and a test now compares the firmware's constants with the server's, so they cannot drift apart.
+* **Commands must expire within 120 seconds** (normal ones live 30 s). A Start or network-update command claiming a much longer life is refused, so a copy replayed after a reboot (when the list of seen ids is empty) cannot work.
+* **A configuration with `"ver":0` no longer resets the stored version** (versions only go up).
+* **Status message carries `heap` and `maxBlock`** (free memory) so you can watch for a leak over a week (docs/08).
+* Corrected the comment about the broker ACL: controllers were already limited to reading `cmd`/`config` and writing `state`/`ack`/`online`.
+* Looked at and left alone: RTC module (the optional LAN NTP covers the server side), the blocking while the broker is down (a few seconds at most; fine for drip irrigation), `MAX_SCHEDULES` constant, the `SETUP_AP_PASSWORD` header, version lock-out (the server ignores absurd versions and versions follow its clock).
+
 ## 1.0.18
 **Backend only** (`app.py`, `manage.py`); app and firmware unchanged apart from the version number.
 * **Access tokens now end with their session.** An access token carries the id of its phone's token chain, and the server checks that the chain still exists. Signing out, reuse detection, deleting a user or the 90-day limit stop the access token immediately, instead of leaving it valid for up to 30 more minutes. After the update every phone refreshes once, silently.

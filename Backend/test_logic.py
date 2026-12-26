@@ -333,8 +333,8 @@ class DailyLimitTests(unittest.TestCase):
 
     def test_bounds(self):
         logic.validate_config(900, 330, [], 60)
-        logic.validate_config(900, 330, [], 86400)
-        for bad in (59, 86401, "3600", True, None):
+        logic.validate_config(900, 330, [], logic.MAX_MAX_DAILY_SEC)
+        for bad in (59, logic.MAX_MAX_DAILY_SEC + 1, "3600", True, None):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 logic.validate_config(900, 330, [], bad)
 
@@ -666,6 +666,28 @@ class Round14Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             logic.check_password_policy("\ud800garden-Wat3r-fall-77", "bob")
         logic.check_password_policy("garden-Wat3r-fall-77 \u00e9\u4e2d", "bob")      # real Unicode is fine
+
+
+class FirmwareLimitsMatchBackend(unittest.TestCase):
+    """The controller and the server must agree on the ceilings, or the server accepts a value that the
+    controller then ignores while showing "applied"."""
+    def test_ceilings_are_the_same_in_the_firmware_and_the_backend(self):
+        import os, re
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve", "garden_valve.ino")
+        if not os.path.exists(path):
+            self.skipTest("the firmware folder is not here")
+        src = open(path).read()
+
+        def const(name):
+            m = re.search(r"const uint32_t %s\s*=\s*([^;/]+);" % name, src)
+            self.assertTrue(m, name)
+            return eval(m.group(1).replace("UL", ""), {})
+        self.assertEqual(const("HARD_CEILING_SEC"), logic.HARD_CEILING_SEC)
+        self.assertEqual(const("MIN_MAX_RUN_SEC"), logic.MIN_MAX_RUN_SEC)
+        self.assertEqual(const("MAX_MAX_DAILY_SEC"), logic.MAX_MAX_DAILY_SEC)
+        self.assertEqual(const("MIN_MAX_DAILY_SEC"), logic.MIN_MAX_DAILY_SEC)
+        self.assertEqual(const("DEFAULT_MAX_DAILY_SEC"), logic.DEFAULT_MAX_DAILY_SEC)
+        self.assertEqual(const("DEFAULT_MAX_RUN_SEC"), logic.DEFAULT_MAX_RUN_SEC)
 
 
 class ServiceUnitTests(unittest.TestCase):

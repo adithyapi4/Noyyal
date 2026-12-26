@@ -1,4 +1,4 @@
-# Noyyal 1.0.18
+# Noyyal 1.0.19
 
 A home garden watering system you own end to end.
 
@@ -39,8 +39,8 @@ A home garden watering system you own end to end.
 
 ## How it keeps the water under control
 
-* **Maximum water time**: each system has one. Every opening, manual or scheduled, is capped by it, and the controller enforces it by itself (hard ceiling 4 hours). Only an admin can change it.
-* **Maximum water per day** (default **3 hours**, admin setting): the valve is open at most that long in total in any 24 hours. The controller counts it from its own running time, not from the clock, so a wrong or spoofed time cannot add water. A power cut starts a fresh 24 hours.
+* **Maximum water time**: each system has one. Every opening, manual or scheduled, is capped by it, and the controller enforces it by itself (hard ceiling **2 hours** per run, built into the firmware and the server; to change it, edit `HARD_CEILING_SEC` in both and re-flash). Only an admin can change it.
+* **Maximum water per day** (default **3 hours**, admin setting, never more than **6 hours**: `MAX_MAX_DAILY_SEC` in the firmware and the server): the valve is open at most that long in total in any 24 hours. The controller counts it from its own running time, not from the clock, so a wrong or spoofed time cannot add water. A power cut starts a fresh 24 hours.
 * A new **Start while already watering is refused** (so repeated presses cannot extend a run).
 * Every Start carries an **expiry (30 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
 * The valve is **closed whenever power is lost** and when the controller restarts. Optional **catch-up** resumes a schedule whose time window is still open after a restart.
@@ -65,4 +65,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.18 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).
+1.0.19 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

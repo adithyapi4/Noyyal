@@ -17,14 +17,14 @@ import time
 
 # ---- limits (keep MIN_MAX_RUN_SEC / HARD_CEILING_SEC in sync with the firmware) ----
 MIN_MAX_RUN_SEC = 10
-HARD_CEILING_SEC = 4 * 3600
+HARD_CEILING_SEC = 2 * 3600
 DEFAULT_MAX_RUN_SEC = 900        # default "maximum water time" for a new system
 DEFAULT_TZ_MIN = 330             # UTC+5:30
 MAX_SCHEDULES = 3
 MIN_PASSWORD_LEN = 12
 DEFAULT_MAX_DAILY_SEC = 3 * 3600  # default "maximum water per 24 hours" for a new system
 MIN_MAX_DAILY_SEC = 60
-MAX_MAX_DAILY_SEC = 24 * 3600
+MAX_MAX_DAILY_SEC = 6 * 3600
 
 ACK_TIMEOUT_SEC = 20             # no acknowledgement after this long = "no answer"
 CMD_TTL_SEC = 30                 # a command must reach the controller within this time

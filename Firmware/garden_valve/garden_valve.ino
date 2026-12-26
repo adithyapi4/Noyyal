@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.18"
+#define FW_VERSION "1.0.19"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -63,11 +63,12 @@ const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high,
 
 const uint32_t DEFAULT_MAX_RUN_SEC = 900;    // MAX WATER TIME used until the server sends one (15 min)
 const uint32_t MIN_MAX_RUN_SEC     = 10;     // config values below this are rejected
-const uint32_t HARD_CEILING_SEC    = 4UL * 3600UL;  // config values above this are rejected (guards bad data)
+const uint32_t HARD_CEILING_SEC    = 2UL * 3600UL;  // no single run may ever be longer: config values above this are rejected, whatever the server says
+                                                     // (keep in sync with HARD_CEILING_SEC in Backend/logic.py)
 
 const uint32_t DEFAULT_MAX_DAILY_SEC = 3UL * 3600UL;  // MAX WATER PER DAY used until the server sends one (3 h)
-const uint32_t MIN_MAX_DAILY_SEC     = 60;            // config values outside 60 s .. 24 h are rejected
-const uint32_t MAX_MAX_DAILY_SEC     = 86400;
+const uint32_t MIN_MAX_DAILY_SEC     = 60;            // config values outside 60 s .. 6 h are rejected, whatever the server says
+const uint32_t MAX_MAX_DAILY_SEC     = 6UL * 3600UL;  // (keep in sync with MAX_MAX_DAILY_SEC in Backend/logic.py)
 const uint32_t DAILY_WINDOW_SEC      = 86400;         // "per day" = any rolling 24 hours
 
 const int      DEFAULT_TZ_MIN      = 330;    // India (UTC+5:30); also changeable via config "tzMin"
@@ -212,6 +213,8 @@ void publishState() {
   d["ip"]           = WiFi.localIP().toString();
   d["uptime"]       = millis() / 1000;
   d["fw"]           = FW_VERSION;
+  d["heap"]         = ESP.getFreeHeap();            // watch these for a week: a slow fall means a leak (docs/08)
+  d["maxBlock"]     = ESP.getMaxFreeBlockSize();
   char buf[640];
   size_t n = serializeJson(d, buf, sizeof(buf));
   mqtt.publish(tState.c_str(), (const uint8_t*)buf, n, true);
@@ -289,7 +292,8 @@ void saveSettings() {
 
 // Applies a config JSON onto cfg, field by field, rejecting out-of-range values.
 void applyConfigJson(JsonVariantConst d) {
-  cfg.ver = d["ver"] | cfg.ver;
+  uint32_t newVer = d["ver"] | 0u;           // a version of 0 never lowers the stored one (versions only go up)
+  if (newVer) cfg.ver = newVer;
 
   uint32_t mr = d["maxRunSec"] | cfg.maxRunSec;
   if (mr >= MIN_MAX_RUN_SEC && mr <= HARD_CEILING_SEC) cfg.maxRunSec = mr;
@@ -416,6 +420,9 @@ void handleCmd(JsonDocument &d) {
       publishAck(id, c, false, "expired");
       return;
     }
+    // A command is only ever valid for a few seconds. One that claims to be valid much longer is not from
+    // this backend (and a copy of it replayed after a reboot, when the list of seen ids is empty, would work).
+    if (exp > (uint32_t)time(nullptr) + 120) { publishAck(id, c, false, "bad"); return; }
     // 2. While the valve is open, a new "on" is ignored. Otherwise repeated commands would keep
     //    resetting the timer and the valve could stay open for ever. Send "off" first to restart.
     if (valveOn) {
@@ -442,6 +449,7 @@ void handleCmd(JsonDocument &d) {
     if (exp == 0 || strlen(pw) < 16 || strlen(pw) > 40) { publishAck(id, c, false, "bad"); return; }
     if (!timeOk()) { publishAck(id, c, false, "no_time"); return; }
     if ((uint32_t)time(nullptr) > exp) { publishAck(id, c, false, "expired"); return; }
+    if (exp > (uint32_t)time(nullptr) + 120) { publishAck(id, c, false, "bad"); return; }   // see "on"
     if (valveOn) { publishAck(id, c, false, "valve_on"); return; }
     if (win < 60) win = 60;
     if (win > 600) win = 600;
@@ -487,7 +495,8 @@ void mqttConnect() {
     return;
   }
 
-  // username = device ID, so the broker ACL (garden/%u/#) confines this device to its own topics
+  // username = device ID, so the broker ACL (mosquitto-acl: it may only write its own state/ack/online
+  // and read its own cmd/config) confines this device to its own topics
   bool ok = mqtt.connect(settings.devId, settings.devId, settings.pass,
                          tOnline.c_str(), 0, true, "offline");
   if (ok) {

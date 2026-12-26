@@ -147,6 +147,107 @@ class FailCounterTests(unittest.TestCase):
             c.record(f"ip{i}", now=10 + i)
         self.assertLessEqual(len(c._d), 50)
 
+class IpKeyTests(unittest.TestCase):
+    def test_ipv4_unchanged(self):
+        self.assertEqual(logic.ip_key("203.0.113.7"), "203.0.113.7")
+
+    def test_ipv6_grouped_by_64(self):
+        a = logic.ip_key("2001:db8:1:2:aaaa:bbbb:cccc:dddd")
+        b = logic.ip_key("2001:db8:1:2::1")
+        self.assertEqual(a, b)
+        self.assertEqual(a, "2001:db8:1:2::/64")
+        self.assertNotEqual(a, logic.ip_key("2001:db8:1:3::1"))
+
+    def test_mapped_ipv4_and_network_text(self):
+        self.assertEqual(logic.ip_key("::ffff:1.2.3.4"), "1.2.3.4")
+        self.assertEqual(logic.ip_key("2001:db8:1:2::/64"), "2001:db8:1:2::/64")
+        self.assertEqual(logic.ip_key("garbage"), "garbage")
+
+
+class ThrottleBoundTests(unittest.TestCase):
+    def test_unknown_names_do_not_grow_memory_forever(self):
+        t = logic.LoginThrottle(max_keys=100)
+        for i in range(1000):
+            t.fail(f"name{i}", now=1000 + i)
+        self.assertLessEqual(len(t._d), 100)
+
+    def test_unknown_and_real_names_lock_alike(self):
+        t = logic.LoginThrottle()
+        for _ in range(5):
+            t.fail("nobody-here", now=1000)
+        self.assertGreater(t.blocked("nobody-here", now=1001), 0)
+
+
+class BodyLimitTests(unittest.TestCase):
+    def run_app(self, headers, chunks, limit=100):
+        import asyncio
+        sent, seen = [], []
+
+        async def inner(scope, receive, send):
+            body = b""
+            while True:
+                msg = await receive()
+                if msg["type"] != "http.request":
+                    break
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            seen.append(body)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        queue = [{"type": "http.request", "body": c, "more_body": i < len(chunks) - 1}
+                 for i, c in enumerate(chunks)]
+
+        async def receive():
+            return queue.pop(0) if queue else {"type": "http.disconnect"}
+
+        async def send(m):
+            sent.append(m)
+
+        wrapped = logic.BodyLimit(inner, limit)
+        asyncio.run(wrapped({"type": "http", "headers": headers}, receive, send))
+        status = [m["status"] for m in sent if m["type"] == "http.response.start"]
+        return status, seen
+
+    def test_small_body_passes(self):
+        status, seen = self.run_app([(b"content-length", b"5")], [b"hello"])
+        self.assertEqual(status, [200])
+        self.assertEqual(seen, [b"hello"])
+
+    def test_big_content_length_refused_unread(self):
+        status, seen = self.run_app([(b"content-length", b"101")], [b"x" * 101])
+        self.assertEqual(status, [413])
+        self.assertEqual(seen, [])
+
+    def test_bad_content_length_refused(self):
+        status, _ = self.run_app([(b"content-length", b"abc")], [b"x"])
+        self.assertEqual(status, [413])
+
+    def test_chunked_body_over_limit_refused(self):
+        status, _ = self.run_app([], [b"x" * 60, b"x" * 60])
+        self.assertEqual(status, [413])
+
+    def test_non_http_passes_through(self):
+        import asyncio
+        called = []
+
+        async def inner(scope, receive, send):
+            called.append(scope["type"])
+
+        asyncio.run(logic.BodyLimit(inner, 10)({"type": "lifespan"}, None, None))
+        self.assertEqual(called, ["lifespan"])
+
+
+class AuditLineNewTests(unittest.TestCase):
+    def test_failed_password_change_line(self):
+        row = {"id": 1, "ts": 1000, "actor": "alice", "action": "password_change_failed",
+               "detail": {"ip": "203.0.113.7"}}
+        line = logic.audit_line(row, 1001)
+        self.assertEqual(line["kind"], "security")
+        self.assertIn("alice", line["text"])
+        self.assertIn("203.0.113.7", line["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

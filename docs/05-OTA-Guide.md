@@ -48,6 +48,8 @@ sudo mkdir -p /opt/garden-backend/tools && sudo install -m 644 ~/espota.py /opt/
 4. In the sketch folder open the `build` folder and find **`garden_valve.ino.bin`**. Use that one.
    Do **not** use `garden_valve.ino.with_bootloader.bin`: it is only for USB and the server refuses it.
 5. Copy it to the server: `scp garden_valve.ino.bin you@server:~/`
+   (`noyyal-admin` runs as the `garden` user. If it says it cannot read the file, because your home folder is private, copy the file
+   to `/tmp` and use that path instead, then delete it.)
 
 ## C. Flash
 
@@ -88,4 +90,7 @@ Do one controller at a time and check it in the app before doing the next.
 * Keep the `.bin` of every version you flash (name it `garden_valve-1.0.1.bin`) so you can roll back.
 * A broker key change (`garden-make-cert --renew`) requires re-flashing **every** controller with the new `server_key.h`. Until then they cannot connect to the
   broker, so the server cannot look up their address: give it with `--ip` (the address is in your router's device list), or flash over USB. Do not renew the key unless you must.
-* OTA is not signed firmware. Anyone on your LAN who knows the OTA password could flash a controller. Keep the password secret and the controllers on a trusted network.
+* OTA is not signed firmware, and the update travels unencrypted on your LAN. Anyone on your LAN who knows the OTA password could flash a controller,
+  and one password is shared by all controllers, so one extracted from a controller's flash opens all of them. Keep the password secret and the
+  controllers on a trusted network (not a guest or shared Wi-Fi). While `espota.py` runs, the password is visible in the server's process list
+  (docs/03, "Server hardening"). Signed updates and per-controller passwords are not part of 1.0.1.

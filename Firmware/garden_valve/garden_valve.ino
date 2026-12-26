@@ -43,7 +43,7 @@
 #include "server_key.h"
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.0.1"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -59,7 +59,15 @@ const uint32_t HEARTBEAT_MS        = 30000;
 // Password for pushing new firmware over the LAN. Leave empty to turn network updates off.
 // It must match GARDEN_OTA_PASSWORD on the server. Use a long random value.
 const char OTA_PASSWORD[] = "";
+
+// Password of the controller's own setup Wi-Fi ("GardenValve-Setup"). REQUIRED: 8 to 63 characters,
+// the sketch will not compile while it is empty. You type it on your phone when you join the setup Wi-Fi.
+// Anyone who joins that Wi-Fi can reconfigure the controller, so make it long and keep it private.
+const char SETUP_AP_PASSWORD[] = "";
 // ==========================================================
+
+static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
+              "Set SETUP_AP_PASSWORD (8 to 63 characters) in the EDIT THESE block");
 
 struct Schedule {
   bool     en   = false;
@@ -292,6 +300,10 @@ void handleCmd(JsonDocument &d) {
       return;
     }
     uint32_t dur = d["duration"] | 0u;
+    if (dur == 0) {                           // a Start must say how long; never guess "the maximum"
+      publishAck(id, c, false, "bad");
+      return;
+    }
     openValve(dur, "manual");
     publishAck(id, c, true, "");
   } else if (!strcmp(c, "off")) {
@@ -410,7 +422,8 @@ void startWifi(bool forcePortal) {
   WiFiManager wm;
   WiFiManagerParameter pSrv("srv",  "Server LAN IP",             settings.server, 39);
   WiFiManagerParameter pId("id",    "System ID (from the app)",   settings.devId,  23);
-  WiFiManagerParameter pPw("pw",    "System password (from the app)", settings.pass, 39, "type='password'");
+  // The saved password is never put into the page: the field starts empty, and an empty entry keeps the saved one.
+  WiFiManagerParameter pPw("pw",    "System password (from the app; leave empty to keep the saved one)", "", 39, "type='password'");
   wm.addParameter(&pSrv);
   wm.addParameter(&pId);
   wm.addParameter(&pPw);
@@ -418,8 +431,8 @@ void startWifi(bool forcePortal) {
   wm.setConfigPortalTimeout(180);
   wm.setConnectTimeout(30);
 
-  bool ok = forcePortal ? wm.startConfigPortal("GardenValve-Setup")
-                        : wm.autoConnect("GardenValve-Setup");
+  bool ok = forcePortal ? wm.startConfigPortal("GardenValve-Setup", SETUP_AP_PASSWORD)
+                        : wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
   if (!ok) {
     Serial.println("Wi-Fi/portal failed, restarting");
     delay(500);
@@ -427,7 +440,7 @@ void startWifi(bool forcePortal) {
   }
   strlcpy(settings.server, pSrv.getValue(),  sizeof(settings.server));
   strlcpy(settings.devId,  pId.getValue(),   sizeof(settings.devId));
-  strlcpy(settings.pass,   pPw.getValue(),   sizeof(settings.pass));
+  if (pPw.getValue()[0] != '\0') strlcpy(settings.pass, pPw.getValue(), sizeof(settings.pass));
   if (shouldSaveSettings) saveSettings();
 }
 

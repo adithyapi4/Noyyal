@@ -12,6 +12,7 @@ Everything secret in Noyyal, in one place: what it is, how to create it, where i
 | User passwords | Yes | The admin / the user | Database (scrypt hash) | Reset them (admin or `noyyal-admin set-password`) | With the database |
 | **Broker TLS key** `garden.key` | **Yes** | `sudo garden-make-cert` | `/etc/mosquitto/certs/garden.key` | **New key and re-flash every controller** | **Yes** |
 | Broker public key `server_key.h` | No | Printed by `garden-make-cert` | Firmware folder, inside every controller | Print again from the server | Keep with the firmware |
+| Setup Wi-Fi password `SETUP_AP_PASSWORD` | Yes | You choose it (`openssl rand -hex 8`) | Firmware (`garden_valve.ino`) | Flash over USB with a new one | Keep in your notes |
 | OTA password | Yes | `openssl rand -hex 16` | Firmware (`OTA_PASSWORD`) and `backend.env` | Flash over USB with a new one | Keep in your notes |
 | Firebase service-account key | **Yes** | Firebase console | `/etc/garden/fcm-service-account.json` | Generate a new one | See "Firebase" below |
 | Firebase app values (4) | No | `google-services.json` | `App/lib/firebase_config.dart` | Re-read from the Firebase console | With the app code |
@@ -89,6 +90,11 @@ openssl rand -hex 16
 Put the same value in `OTA_PASSWORD` in the firmware and `GARDEN_OTA_PASSWORD` in `/etc/garden/backend.env`. All controllers share it.
 To change it, flash each controller over USB with the new value (OTA still works with the old one until then), then update `backend.env`.
 
+### Setup Wi-Fi password
+
+`SETUP_AP_PASSWORD` protects the controller's own setup network (`GardenValve-Setup`). Anyone who joins it can reconfigure the controller, so
+treat it like the OTA password. It sits in the firmware, so keep the edited `.ino` out of git and out of anything you share (docs/07 section 8).
+
 ## 6. Firebase (notifications): which JSON files to keep
 
 Firebase gives you two different JSON files. They are very different:
@@ -128,6 +134,6 @@ a password manager plus an encrypted USB stick). It is not needed on the server.
 
 ## 8. What never to share or commit
 
-`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, any database backup
+`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, your edited `garden_valve.ino` (it holds `OTA_PASSWORD` and `SETUP_AP_PASSWORD`), any database backup
 (it contains password hashes and the activity log). If you put the project in git, add these to `.gitignore`:
 `key.properties`, `*.jks`, `*.env`, `*service-account*.json`, `garden.key`.

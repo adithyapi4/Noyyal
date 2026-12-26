@@ -37,7 +37,7 @@ Copy-Item -Recurse -Force <path-to>\Noyyal\App\lib\* lib\
 flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.0+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.1+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings

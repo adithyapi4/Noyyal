@@ -27,7 +27,10 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 * `RELAY_PIN` and `RELAY_ON_LEVEL`: the pin driving your relay and whether it switches on with HIGH or LOW. **Test with the valve disconnected first.**
 * `DEFAULT_MAX_RUN_SEC`: maximum water time used until the server sends one (default 900 s). The admin changes the real one in the app.
 * `OTA_PASSWORD`: set it now if you want network updates later (docs/05); the same value goes into `GARDEN_OTA_PASSWORD` on the server.
-* `FW_VERSION`: shown in the app. Currently `"1.0.0"`.
+* `SETUP_AP_PASSWORD`: **required**, 8 to 63 characters. It is the Wi-Fi password of the controller's own setup network (step 6).
+  The sketch will not compile while it is empty. Use a long random value (for example `openssl rand -hex 8`) and keep it with your notes: you need it whenever you
+  open the setup page. All controllers can share it.
+* `FW_VERSION`: shown in the app. Currently `"1.0.1"`.
 
 ## 4. Board settings (Tools menu)
 
@@ -42,23 +45,26 @@ Open `Firmware/garden_valve/garden_valve.ino` (keep the folder name `garden_valv
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.0`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.1`.
 
-The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2.
+The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3.
 
 ## 6. Set the controller up (setup page)
 
 1. In the app (admin), add a system and note the **System ID** and **password** (shown once).
-2. A controller with no settings starts its own Wi-Fi called **`GardenValve-Setup`**. On your phone join it
-   (a setup page opens; if not, browse to `192.168.4.1`).
+2. A controller with no settings starts its own Wi-Fi called **`GardenValve-Setup`**, protected by your `SETUP_AP_PASSWORD`.
+   On your phone join it with that password (a setup page opens; if not, browse to `192.168.4.1`).
 3. Choose your home Wi-Fi and enter its password, then fill in:
    * **Server LAN IP**: your server's LAN address (e.g. `192.168.1.10`). Not the Tailscale name.
-   * **System ID** and **System password**: from the app.
+   * **System ID** and **System password**: from the app. When you open the page again later, the saved password is **not** shown:
+     leave that field empty to keep it, or type the new one.
 4. Save. The controller reboots. In the Serial Monitor you should see Wi-Fi connect, then **`MQTT connected (TLS)`**.
 5. In the app the system turns **Online** within seconds, and the info line shows the firmware version.
 
 To change these settings later (new Wi-Fi, new password after rotating): hold **pin D5 to GND** while powering on (or erase the flash, step 8)
-to open the setup page again. It also opens by itself when the stored ID or server is missing.
+to open the setup page again. It also opens by itself when the stored ID or server is missing, or when the home Wi-Fi cannot be reached for 30 seconds
+(for example after a power cut while the router is still starting). It then stays open for 3 minutes and the controller restarts and tries again.
+The setup network is always protected by `SETUP_AP_PASSWORD`, so neighbours cannot join it.
 
 ## 7. Check before connecting water
 
@@ -71,6 +77,8 @@ to open the setup page again. It also opens by itself when the stored ID or serv
 | Serial output / symptom | Meaning and fix |
 |---|---|
 | `server_key.h is empty` while compiling | Step 2 |
+| `Set SETUP_AP_PASSWORD` while compiling | Step 3: the setup network needs a password of 8 to 63 characters |
+| Your phone cannot join `GardenValve-Setup` | The password is `SETUP_AP_PASSWORD` from the sketch you flashed. If you forgot it, flash again over USB with a new one |
 | `server_key.h: the key could not be read` | The file was pasted wrongly; run `sudo garden-make-cert` again and copy everything between the dashed lines |
 | `MQTT connect failed, rc=-2` | The connection or the TLS handshake failed: wrong LAN IP, port 8883 blocked, broker not running (`sudo ss -ltnp \| grep 8883`), or `server_key.h` does not match the broker's key (for example after `garden-make-cert --renew`; re-flash with the current file) |
 | rc=-4 / timeouts right after the Wi-Fi connects | Normal for a few seconds while TLS starts; the controller retries every 5 s |

@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-broker-user")
@@ -41,12 +41,15 @@ ACCESS_TTL = 30 * 60              # access token: 30 minutes
 REFRESH_TTL = 90 * 24 * 3600      # refresh token: 90 days
 DEFAULT_ON_SEC = 600              # used when the app does not say how long to water
 
-throttle = logic.LoginThrottle()
+throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
+pw_throttle = logic.LoginThrottle()     # "change my password", per username
+MAX_BODY_BYTES = 32 * 1024              # larger request bodies are refused with 413
 
-# An IP address with this many failed logins inside 24 hours is blocked. 0 hours = it stays
-# blocked until an admin runs "manage.py unblock". Set e.g. GARDEN_IP_BLOCK_HOURS=24 for a timed block.
+# An address with this many failed logins inside 24 hours is blocked (an IPv6 address counts as its
+# whole /64). The block lasts GARDEN_IP_BLOCK_HOURS (default 24); 0 = until an admin runs
+# "noyyal-admin unblock".
 IP_FAIL_MAX = int(os.environ.get("GARDEN_IP_FAIL_MAX", "5"))
-IP_BLOCK_HOURS = float(os.environ.get("GARDEN_IP_BLOCK_HOURS", "0"))
+IP_BLOCK_HOURS = float(os.environ.get("GARDEN_IP_BLOCK_HOURS", "24"))
 ip_fails = logic.FailCounter(max_fails=IP_FAIL_MAX, window_sec=24 * 3600)
 BLOCKED_MSG = "Too many failed attempts. This address is blocked."
 
@@ -70,18 +73,19 @@ def refuse_if_blocked(ip):
     if not ip:
         return
     with db.connect() as con:
-        blocked = db.is_ip_blocked(con, ip, time.time())
+        blocked = db.is_ip_blocked(con, logic.ip_key(ip), time.time())
     if blocked:
         raise HTTPException(403, BLOCKED_MSG)
 
 
 def strike(ip):
     """Record one failed login from this address. Raises 403 if that tips it over the limit."""
-    if ip and ip_fails.record(ip):
+    if ip and ip_fails.record(logic.ip_key(ip)):
+        key = logic.ip_key(ip)
         with db.connect() as con:
-            db.block_ip(con, ip, time.time(), IP_BLOCK_HOURS)
-        log.warning("BLOCKED %s after %d failed logins", ip, IP_FAIL_MAX)
-        audit("system", "ip_blocked", ip=ip)
+            db.block_ip(con, key, time.time(), IP_BLOCK_HOURS)
+        log.warning("BLOCKED %s after %d failed logins", key, IP_FAIL_MAX)
+        audit("system", "ip_blocked", ip=key)
         raise HTTPException(403, BLOCKED_MSG)
 
 
@@ -505,6 +509,8 @@ def login(body: LoginIn, request: Request):
     key = body.username.strip().lower()
     wait = throttle.blocked(key)
     if wait:
+        # Same work as a real attempt, so a locked name cannot be told apart by speed.
+        logic.verify_password(body.password, logic.DUMMY_HASH)
         log.warning("Login attempt for locked account %r from %s", key, ip or "unknown address")
         strike(ip)
         raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
@@ -517,8 +523,7 @@ def login(body: LoginIn, request: Request):
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             return issue_tokens(con, row["id"])
     # Wrong username or password.
-    if row:                              # only real accounts are tracked (bounded memory)
-        throttle.fail(key)
+    throttle.fail(key)                   # real and unknown names alike, so 429 reveals nothing
     log.warning("Failed login for %r from %s", key, ip or "unknown address")
     audit(key[:64], "login_failed", ip=ip)
     strike(ip)
@@ -534,7 +539,9 @@ def refresh(body: RefreshIn, request: Request):
                           (token_hash,)).fetchone()
         if not row or row["expires_at"] < time.time():
             raise HTTPException(401, "Session expired")
-        con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (token_hash,))
+        # Only the request whose DELETE really removes the row may continue (no double use).
+        if con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (token_hash,)).rowcount != 1:
+            raise HTTPException(401, "Session expired")
         return issue_tokens(con, row["user_id"])
 
 
@@ -786,11 +793,21 @@ def me(user=Depends(current_user)):
 
 
 @app.post("/api/me/password")
-def change_my_password(body: PasswordChangeIn, user=Depends(current_user)):
+def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(current_user)):
+    ip = client_ip(request)
+    refuse_if_blocked(ip)
+    wait = pw_throttle.blocked(user["username"])
+    if wait:
+        strike(ip)
+        raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
     with db.connect() as con:
         row = con.execute("SELECT pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
         if not logic.verify_password(body.old_password, row["pw_hash"]):
+            pw_throttle.fail(user["username"])
+            audit(user["username"], "password_change_failed", ip=ip)
+            strike(ip)
             raise HTTPException(403, "Current password is wrong")
+        pw_throttle.success(user["username"])
         con.execute("UPDATE users SET pw_hash=? WHERE id=?",
                     (logic.hash_password(body.new_password), user["id"]))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others
@@ -871,3 +888,7 @@ def activity_log(limit: int = 100, before: int | None = None, device_id: str | N
     with db.connect() as con:
         rows = db.audit_list(con, limit=limit, before_id=before, device_id=device_id)
     return [logic.audit_line(r, now) for r in rows]
+
+
+# Refuse oversized request bodies before they are read (must stay the last line: uvicorn runs "app:app").
+app = logic.BodyLimit(app, MAX_BODY_BYTES)

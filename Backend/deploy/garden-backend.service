@@ -12,9 +12,24 @@ ExecStart=/opt/garden-backend/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8
   --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header --timeout-keep-alive 5
 Restart=always
 RestartSec=3
+# Files the service creates (database, backups) are readable by the service user only, and
+# /var/lib/garden itself is private to it.
+UMask=0077
+StateDirectory=garden
+StateDirectoryMode=0700
+# Hardening that works together with the sudo helper:
 PrivateTmp=true
-# Do NOT add NoNewPrivileges=yes or ProtectSystem=strict: the backend calls
-# sudo for the broker helper, which needs to edit /etc/mosquitto/passwd.
+PrivateDevices=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+LockPersonality=true
+RestrictRealtime=true
+# Do NOT add NoNewPrivileges=yes, ProtectSystem=strict or RestrictAddressFamilies: the backend
+# calls sudo for the broker helper, which needs to edit /etc/mosquitto/passwd.
 
 [Install]
 WantedBy=multi-user.target

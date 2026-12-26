@@ -162,7 +162,7 @@ def cmd_unblock(a):
     with db.connect() as con:
         if a.ip == "all":
             print(f"Unblocked {db.unblock_all(con)} address(es).")
-        elif db.unblock_ip(con, a.ip):
+        elif db.unblock_ip(con, logic.ip_key(a.ip)):   # any address inside a blocked IPv6 /64 works
             print("Unblocked.")
         else:
             sys.exit("That address is not blocked. See: manage.py blocked")

@@ -4,8 +4,8 @@ Standard library only, so the checks can be tested without the web framework.
 """
 import ipaddress
 import json
+import os
 import pathlib
-import subprocess
 
 # The largest sketch an "OTA: ~1019KB" flash layout can take (the new image is written
 # next to the running one).
@@ -75,17 +75,42 @@ def parse_status(text):
 
 
 def read_status(dev, host, port, user, password, wait_sec=6):
-    """Ask the broker for a controller's retained state + online messages."""
-    cmd = ["mosquitto_sub", "-h", host, "-p", str(port), "-u", user, "-P", password,
-           "-v", "-C", "2", "-W", str(wait_sec),
-           "-t", f"garden/{dev}/state", "-t", f"garden/{dev}/online"]
+    """Ask the broker for a controller's retained state + online messages.
+    Uses the paho library (not the mosquitto_sub program) so the broker password is never
+    on a command line where other users of the server could see it in `ps`."""
+    import threading
+    import paho.mqtt.client as mqtt
+
+    got, done, problem = [], threading.Event(), []
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"noyyal-cli-{os.getpid()}")
+    client.username_pw_set(user, password)
+
+    def on_connect(cl, userdata, flags, reason_code, properties=None):
+        if reason_code.is_failure:
+            problem.append(str(reason_code))
+            done.set()
+        else:
+            cl.subscribe([(f"garden/{dev}/state", 0), (f"garden/{dev}/online", 0)])
+
+    def on_message(cl, userdata, msg):
+        got.append(f"{msg.topic} {msg.payload.decode('utf-8', 'replace')}")
+        if len(got) >= 2:
+            done.set()
+
+    client.on_connect, client.on_message = on_connect, on_message
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=wait_sec + 10)
-    except FileNotFoundError:
-        raise FlashError("mosquitto_sub is not installed (sudo apt install mosquitto-clients).")
-    except subprocess.TimeoutExpired:
-        raise FlashError("The broker did not answer in time.")
-    return parse_status(out.stdout)
+        client.connect(host, int(port), keepalive=15)
+    except OSError as e:
+        raise FlashError(f"Cannot reach the broker at {host}:{port} ({e}).")
+    client.loop_start()
+    try:
+        done.wait(wait_sec)
+    finally:
+        client.loop_stop()
+        client.disconnect()
+    if problem:
+        raise FlashError(f"The broker refused the backend login ({problem[0]}).")
+    return parse_status("\n".join(got))
 
 
 def build_command(python, espota, ip, password, firmware):

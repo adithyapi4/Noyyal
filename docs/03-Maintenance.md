@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.0"}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.1"}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -36,7 +36,9 @@ activity-log lines.
 
 ## IP blocking
 
-An address is blocked after 5 wrong passwords (`GARDEN_IP_FAIL_MAX`), permanently unless `GARDEN_IP_BLOCK_HOURS` is set.
+An address is blocked after 5 wrong passwords (`GARDEN_IP_FAIL_MAX`) for 24 hours (`GARDEN_IP_BLOCK_HOURS`; `0` = until you unblock it).
+Wrong "current password" entries when changing a password count too. An IPv6 address is blocked as its whole /64 network
+(`noyyal-admin blocked` shows it as `2001:db8:1:2::/64`; `noyyal-admin unblock` accepts any address inside it).
 
 ```bash
 noyyal-admin blocked                  # list blocked addresses
@@ -48,6 +50,40 @@ If you block yourself, use the command above from the server. To check that bloc
 `https://<server>.<tailnet>.ts.net:10000/api/ip` from a phone on mobile data: you must see your own address.
 If it shows `"ip":null`, the Funnel proxy is not passing the caller's address; blocking by address is then inactive
 (the per-account lockout, 5 wrong passwords = 15 minutes, still works). Never "fix" this by trusting a header from the internet.
+
+## Account lockout
+
+After 5 wrong passwords for one user name the account is locked for 15 minutes ("Too many attempts"). It behaves the same
+for names that do not exist, so the message cannot be used to find out who has an account. Someone who knows your user
+name can therefore keep your account locked, 15 minutes at a time, from addresses that are not yet blocked; the address
+block above ends that quickly, and `noyyal-admin set-password` is not affected. This is a deliberate trade-off for a home
+system (locking per address instead would let an attacker with many addresses guess freely).
+
+## Server hardening (once)
+
+These keep other users and programs on the same server (for example FreePBX) away from Noyyal's secrets.
+
+1. **Private data folder and unit settings.** Docs/01 step 2 sets `/var/lib/garden` to mode 700, and the service file sets `UMask=0077`
+   and several `Protect...` options. Check: `ls -ld /var/lib/garden` shows `drwx------ garden garden`, and
+   `ls -l /var/lib/garden/` shows only `-rw-------` files. If you installed an older version, run
+   `sudo chmod 700 /var/lib/garden && sudo chmod 600 /var/lib/garden/*.db*` and install the new service file (see "Updating").
+2. **Passwords on command lines.** The OTA password (`espota.py -a`) and, for a moment, a controller password while it is added to
+   the broker (`mosquitto_passwd -b`) appear in the process list while those commands run. Any other account on the
+   server could read them with `ps`. If other people or services have shell access to this machine, hide other users'
+   processes (optional; test with a reboot and keep a way to reach the console):
+
+   ```bash
+   sudo groupadd -r procview
+   echo 'proc /proc proc defaults,hidepid=2,gid=procview 0 0' | sudo tee -a /etc/fstab
+   sudo mkdir -p /etc/systemd/system/systemd-logind.service.d
+   printf '[Service]\nSupplementaryGroups=procview\n' | sudo tee /etc/systemd/system/systemd-logind.service.d/hidepid.conf
+   sudo mount -o remount /proc && sudo systemctl daemon-reload && sudo systemctl restart systemd-logind
+   ```
+   Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
+3. **Pin the library versions** once the install works, so a later `pip install` cannot change them by surprise:
+   `sudo /opt/garden-backend/venv/bin/pip freeze | sudo tee /opt/garden-backend/requirements-lock.txt`, and use
+   `pip install -r requirements-lock.txt` when you reinstall. Now and then run `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit`
+   to see known problems in those libraries (needs internet).
 
 ## Activity log
 
@@ -95,6 +131,7 @@ ownership is as in docs/01 (database `garden:garden`, `/etc/garden/backend.env` 
 # on your PC: copy the new Backend folder to the server, e.g. ~/Backend-new
 sudo -u garden sqlite3 /var/lib/garden/garden.db ".backup '/var/lib/garden/backup-before-update.db'"
 sudo systemctl stop garden-backend
+sudo cp ~/Backend-new/deploy/garden-backend.service /etc/systemd/system/ && sudo systemctl daemon-reload   # unit settings change between versions
 sudo cp -r ~/Backend-new/* /opt/garden-backend/
 sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirements.txt
 sudo chown -R root:root /opt/garden-backend
@@ -155,7 +192,8 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | Symptom | Likely cause and fix |
 |---|---|
 | App cannot sign in, "secure connection failed" | Funnel off or wrong address: check `tailscale funnel status` and `/api/health` from a phone on mobile data |
-| "This address is blocked" | `noyyal-admin unblock <ip>` |
+| "This address is blocked" | `noyyal-admin unblock <ip>` (blocks last 24 hours unless you changed `GARDEN_IP_BLOCK_HOURS`) |
+| "Request too large" (413) | A request body over 32 KB was refused. Normal app use never does this |
 | "Too many attempts. Try again in N seconds" | That account is locked for 15 minutes after 5 wrong passwords; wait or `noyyal-admin set-password` |
 | System shows Offline | Controller power/Wi-Fi; its serial monitor shows why (docs/06). TLS problem if `server_key.h` does not match the broker's key (`sudo garden-make-cert` reprints it). Wrong ID/password: rotate in the app and re-enter on the controller |
 | Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than 30 s |

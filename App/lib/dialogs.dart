@@ -141,7 +141,7 @@ Future<void> showCredentialsDialog(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Enter these on the controller\'s setup page (the "GardenValve-Setup" wifi). '
+              'Enter these on the controller\'s setup page (the "GardenValve-Setup" wifi, which has its own password from the firmware). '
               'The password is shown only now, so copy it before closing.',
             ),
             const SizedBox(height: 12),

@@ -1,4 +1,4 @@
-# Noyyal 1.0
+# Noyyal 1.0.1
 
 A home garden watering system you own end to end.
 
@@ -44,15 +44,18 @@ A home garden watering system you own end to end.
 * Every Start carries an **expiry (30 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
 * The valve is **closed whenever power is lost** and when the controller restarts. Optional **catch-up** resumes a schedule whose time window is still open after a restart.
 * A controller works from its **stored schedules even if the server or internet is down** (it needs only the clock, from the internet).
-* What is *not* in 1.0: an independent hardware cutoff. A software bug or a stuck relay could still leave the valve open. If a flood would be costly, add a mechanical timer or a second relay on its own timer.
+* What is *not* in 1.0.x: an independent hardware cutoff. A software bug or a stuck relay could still leave the valve open. If a flood would be costly, add a mechanical timer or a second relay on its own timer.
 
 ## Security summary
 
-* App to server: HTTPS (Tailscale Funnel). Sign-in with short-lived tokens; per-account lockout; **an IP address is blocked after 5 wrong passwords**.
+* App to server: HTTPS (Tailscale Funnel). Sign-in with short-lived tokens; per-account lockout; **an address is blocked for 24 hours after 5 wrong passwords** (IPv6 by /64), including wrong "current password" entries; request bodies over 32 KB are refused.
+* Controller setup Wi-Fi (`GardenValve-Setup`) is **password protected**, and the saved controller password is never shown on the setup page.
+* Server: the database folder is private to the service user and the service runs with extra systemd restrictions (docs/03, "Server hardening").
+* Known limits: OTA firmware updates are unsigned with one shared password, and the controller clock comes from unauthenticated NTP, so treat your LAN as trusted (docs/05).
 * Controller to broker: **MQTT over TLS only**, pinned to your broker's key; each controller can only read its own commands/settings and write its own status.
 * Admin-only: creating systems and users, who sees what, the maximum water time, the activity log.
 * Everything important is written to a permanent **activity log** (Admin > Activity, or `manage.py audit`).
 
 ## Version
 
-1.0.0 (see `CHANGELOG.md`). Backend `/api/health` reports it, the controller reports it as `fw`.
+1.0.1 (see `CHANGELOG.md`). Backend `/api/health` reports it, the controller reports it as `fw`.

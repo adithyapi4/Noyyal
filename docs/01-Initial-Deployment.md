@@ -25,6 +25,7 @@ sudo apt install -y mosquitto mosquitto-clients python3-venv python3-pip openssl
 
 ```bash
 sudo useradd --system --home /var/lib/garden --create-home --shell /usr/sbin/nologin garden
+sudo chmod 700 /var/lib/garden          # the database lives here: private to the service user
 sudo mkdir -p /opt/garden-backend /etc/garden
 sudo cp -r ./* /opt/garden-backend/
 sudo python3 -m venv /opt/garden-backend/venv
@@ -102,8 +103,8 @@ Optional lines you can add now or later with `sudo nano /etc/garden/backend.env`
 |---|---|
 | `GARDEN_OTA_PASSWORD=...` | Needed for network firmware updates (docs/05) |
 | `GARDEN_FCM_CREDENTIALS=/etc/garden/fcm-service-account.json` | Turns on watering notifications (docs/02 and docs/07) |
-| `GARDEN_IP_BLOCK_HOURS=0` | `0` keeps an address blocked until you unblock it; or give a number of hours |
-| `GARDEN_IP_FAIL_MAX=5` | Wrong passwords from one address before it is blocked |
+| `GARDEN_IP_BLOCK_HOURS=24` | How long a blocked address stays blocked (default 24). `0` keeps it blocked until you unblock it |
+| `GARDEN_IP_FAIL_MAX=5` | Wrong passwords from one address before it is blocked (an IPv6 address counts as its whole /64) |
 | `GARDEN_AUDIT_DAYS=400` | How long the activity log is kept |
 | `GARDEN_DEBUG_DOCS=1` | Leave this unset. It would publish interactive API pages |
 
@@ -114,7 +115,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.0"}
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.1"}
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
 ```

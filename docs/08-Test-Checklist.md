@@ -34,12 +34,22 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] The controller reconnects after: a Mosquitto restart, a Wi-Fi drop, a server reboot.
 - [ ] Watch free memory/resets in the serial monitor for a few hours.
 
+## D2. Controller setup network
+- [ ] `GardenValve-Setup` asks for a password to join (your `SETUP_AP_PASSWORD`); a wrong one is refused.
+- [ ] Open the setup page again: the System password field is **empty**, and View Source of the page shows no password. Saving with that field empty keeps the old password (the controller still connects).
+- [ ] Switch your home router off, power the controller on: after about 30 s `GardenValve-Setup` appears (with a password). Switch the router on: within a few minutes the controller connects by itself.
+- [ ] A Start command with no duration (for example `mosquitto_pub ... '{"cmd":"on","id":"aaaaaaaa","exp":<future time>}'` as the backend) is refused with reason `bad` (valve stays closed).
+
 ## E. Internet access and login
 - [ ] On mobile data, `/api/health` and `/api/ip` work; `/api/ip` shows `"ip_rules_active": true`.
 - [ ] Sign in from the app over mobile data.
 - [ ] Five wrong passwords from one address blocks it (use a spare phone or hotspot, not your main one).
 - [ ] `noyyal-admin blocked` lists it, `noyyal-admin unblock <ip>` frees it.
-- [ ] A locked account says "try again in N seconds".
+- [ ] A locked account says "try again in N seconds", and a user name that does not exist says the same after 5 tries.
+- [ ] Five wrong "current password" entries in Change password block the address too, and `noyyal-admin audit` shows them as "Wrong current password".
+- [ ] A blocked address becomes free by itself after 24 hours (or `noyyal-admin unblock`).
+- [ ] `curl -s -o /dev/null -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @<a 100 KB file> https://<server>.<tailnet>.ts.net:10000/api/login` prints `413`.
+- [ ] `ls -ld /var/lib/garden` shows `drwx------` and `ls -l /var/lib/garden` only `-rw-------`.
 
 ## F. Users and permissions
 - [ ] A new regular user sees no systems.

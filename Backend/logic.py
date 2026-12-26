@@ -6,6 +6,7 @@ unit-tested with just the standard library (see test_logic.py).
 import base64
 import hashlib
 import hmac
+import ipaddress
 import os
 import re
 import secrets
@@ -318,6 +319,9 @@ def audit_line(row, now):
         kind, text = "security", f"{who} signed in"
     elif a == "login_failed":
         kind, text = "security", f"Failed sign-in for {who}" + (f" from {d['ip']}" if d.get("ip") else "")
+    elif a == "password_change_failed":
+        kind, text = "security", f"Wrong current password when {who} tried to change it" + (
+            f" (from {d['ip']})" if d.get("ip") else "")
     elif a == "ip_blocked":
         kind, text = "security", f"Address {d.get('ip', '?')} was blocked after too many failed sign-ins"
     elif a == "firmware_changed":
@@ -333,8 +337,9 @@ def audit_line(row, now):
 class LoginThrottle:
     """After max_fails wrong passwords for a user, lock that user for lock_sec."""
 
-    def __init__(self, max_fails=5, window_sec=900, lock_sec=900):
+    def __init__(self, max_fails=5, window_sec=900, lock_sec=900, max_keys=5000):
         self.max_fails, self.window_sec, self.lock_sec = max_fails, window_sec, lock_sec
+        self.max_keys = max_keys
         self._d = {}   # key -> [fail_count, first_fail_time, locked_until]
 
     def blocked(self, key, now=None):
@@ -355,6 +360,12 @@ class LoginThrottle:
             entry[0] = 0
             entry[1] = now
         self._d[key] = entry
+        if len(self._d) > self.max_keys:          # bound memory (names can be made up by anyone)
+            for k in [k for k, e in self._d.items() if e[2] <= now and now - e[1] > self.window_sec]:
+                del self._d[k]
+            if len(self._d) > self.max_keys:      # still too many: forget the stalest
+                for k in sorted(self._d, key=lambda k: self._d[k][1])[: len(self._d) - self.max_keys]:
+                    del self._d[k]
 
     def success(self, key):
         self._d.pop(key, None)
@@ -381,6 +392,80 @@ class FailCounter:
             for k in stale[: len(self._d) - self.max_keys]:
                 del self._d[k]
         return False
+
+
+# ------------------------------------------------------- address keys
+def ip_key(value):
+    """The key used for blocking and counting failures. IPv4 is used as is. An IPv6 address is
+    reduced to its /64 network, because one subscriber normally gets a whole /64 and could
+    otherwise change address on every attempt. Accepts "2001:db8:1:2::/64" too."""
+    text = str(value).strip()
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        try:
+            net = ipaddress.ip_network(text, strict=False)
+        except ValueError:
+            return text
+        return str(net) if net.version == 6 and net.prefixlen == 64 else text
+    if addr.version == 6:
+        if addr.ipv4_mapped:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.IPv6Network((addr, 64), strict=False))
+    return str(addr)
+
+
+# ------------------------------------------------------- request size limit
+class BodyLimit:
+    """ASGI wrapper that refuses request bodies larger than `limit` bytes (413) before they are
+    read into memory. Works for Content-Length and for chunked bodies. No framework imports."""
+
+    def __init__(self, app, limit=32 * 1024):
+        self.app, self.limit = app, limit
+
+    async def _reject(self, send):
+        body = b'{"detail":"Request too large"}'
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"),
+                                (b"content-length", str(len(body)).encode()), (b"connection", b"close")]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                try:
+                    too_big = int(value) > self.limit
+                except ValueError:
+                    too_big = True
+                if too_big:
+                    return await self._reject(send)
+        state = {"over": False, "started": False, "total": 0}
+
+        async def limited():
+            msg = await receive()
+            if msg["type"] == "http.request":
+                state["total"] += len(msg.get("body", b""))
+                if state["total"] > self.limit:
+                    state["over"] = True
+                    return {"type": "http.disconnect"}
+            return msg
+
+        async def guarded(msg):
+            if state["over"]:
+                return
+            if msg["type"] == "http.response.start":
+                state["started"] = True
+            await send(msg)
+
+        try:
+            await self.app(scope, limited, guarded)
+        except Exception:
+            if not state["over"]:
+                raise
+        if state["over"] and not state["started"]:
+            await self._reject(send)
 
 
 # ------------------------------------------------------- watering start / stop

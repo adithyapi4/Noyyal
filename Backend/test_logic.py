@@ -661,11 +661,27 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class ServiceUnitTests(unittest.TestCase):
+    def test_service_unit_has_nothing_that_blocks_sudo(self):
+        """These systemd options make "no new privileges" apply, and then sudo (the broker helper) fails."""
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploy", "garden-backend.service")
+        names = {line.split("=", 1)[0].strip() for line in open(path).read().splitlines()
+                 if "=" in line and not line.lstrip().startswith("#")}
+        banned = {"NoNewPrivileges", "ProtectSystem", "LockPersonality", "RestrictRealtime", "RestrictAddressFamilies",
+                  "SystemCallArchitectures", "SystemCallFilter", "MemoryDenyWriteExecute", "RestrictNamespaces",
+                  "RestrictSUIDSGID", "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs",
+                  "ProtectClock", "ProtectHostname", "PrivateDevices", "CapabilityBoundingSet", "PrivateUsers"}
+        self.assertEqual(names & banned, set())
+
+
 class VersionConsistency(unittest.TestCase):
     def test_every_place_that_names_the_version_agrees(self):
         import os
         import re
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        if not os.path.exists(os.path.join(root, "VERSION")):
+            self.skipTest("only the Backend folder is here (as on the server): the other places are not")
         want = open(os.path.join(root, "VERSION")).read().strip()
         def has(path, pat):
             return re.search(pat % re.escape(want), open(os.path.join(root, path)).read()) is not None

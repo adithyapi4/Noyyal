@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.16
+Found during the first real deployment. **Only `deploy/garden-backend.service` changes** (plus docs and a test); nothing else is touched.
+* **Adding a system failed with "Could not update broker credentials".** The service file set several systemd hardening options (`LockPersonality`, `RestrictRealtime`, `RestrictAddressFamilies`, `SystemCallArchitectures`, `ProtectKernelModules`, `ProtectClock`, ...). These are built on seccomp, so systemd silently turned on "no new privileges", and `sudo` (used for the broker helper) refuses to run with that flag. My comment in the file claimed they worked together with the helper; that was wrong. The unit now keeps only `PrivateTmp`, `ProtectHome` and `ProtectControlGroups`. A test fails if any option that blocks `sudo` is added, and docs/01, docs/03 and docs/08 check `NoNewPrivs: 0`.
+* Upgrade: copy the file, `daemon-reload`, restart (docs/03). If you removed the lines by hand already, nothing to do.
+* I could not run systemd here, so this was found by you, not by my tests: the lesson is that "works on the real server" checks (docs/08) matter more than anything I can run.
+
 ## 1.0.15
 Fifteenth round of review fixes: **backend, app and docs** (firmware: version number only, re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
 * **Stop can no longer be refused by the request budget.** Start and settings requests share a budget of 30 a minute per user; Stop used to share it, so a looping client or a stolen token could make the owner's Stop fail with 429 while the valve was open. Stop now has its own limit of 300 a minute (only to protect the broker). Test: 35 Starts, then a Stop that still gets 200.

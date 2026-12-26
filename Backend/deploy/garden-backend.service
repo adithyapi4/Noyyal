@@ -18,24 +18,16 @@ UMask=0077
 MemoryMax=512M
 StateDirectory=garden
 StateDirectoryMode=0700
-# Hardening that works together with the sudo helper:
+# Hardening: ONLY settings that do not make systemd turn on "no new privileges". The backend runs sudo for the
+# broker helper, and sudo refuses to work when that flag is set. Many options switch it on silently, because
+# they are built on seccomp filters: LockPersonality, RestrictRealtime, RestrictAddressFamilies,
+# SystemCallArchitectures, SystemCallFilter, MemoryDenyWriteExecute, RestrictNamespaces, ProtectKernelTunables,
+# ProtectKernelModules, ProtectKernelLogs, ProtectClock (and NoNewPrivileges itself). Do NOT add any of them,
+# nor ProtectSystem=strict (the helper edits /etc/mosquitto/passwd). After any change to this file check:
+#   grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status      # must say 0
 PrivateTmp=true
-PrivateDevices=true
 ProtectHome=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectKernelLogs=true
 ProtectControlGroups=true
-ProtectClock=true
-LockPersonality=true
-RestrictRealtime=true
-ProtectProc=invisible
-SystemCallArchitectures=native
-# AF_NETLINK and AF_UNIX are for sudo (broker helper); the rest is network traffic.
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
-# Do NOT add NoNewPrivileges=yes or ProtectSystem=strict: the backend calls sudo for the broker
-# helper, which needs to edit /etc/mosquitto/passwd. If the service does not start after an
-# update, remove the last three settings above first (see docs/03, Troubleshooting).
 
 [Install]
 WantedBy=multi-user.target

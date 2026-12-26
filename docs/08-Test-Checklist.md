@@ -179,3 +179,4 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Type a wrong server address that is a normal website (for example `https://example.com`) on the sign-in screen: a message appears ("could not be read" or similar), the spinner stops.
 - [ ] Change password to the same password: refused with a message.
 - [ ] OTA window closes properly (docs/05): open a window with `noyyal-admin flash <id> <file> --dry-run` or a real flash, wait for it to close (the serial monitor prints "Network update window closed"), then try `espota` with the password that was just used: it must be refused. If it is ever accepted after the window closed, tell me which ESP8266 core version you build with (Boards Manager): the fix is then to open and close the OTA listener itself.
+- [ ] `grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status` says `0`, and adding a system in the app works (no "Could not update broker credentials").

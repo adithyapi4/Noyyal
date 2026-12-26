@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.15","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.16","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.15 to 1.0.16:** only `deploy/garden-backend.service` changes (hardening lines removed that made `sudo` fail): copy it to `/etc/systemd/system/`, `sudo systemctl daemon-reload && sudo systemctl restart garden-backend`, and check `NoNewPrivs: 0` as above. If you already removed those lines by hand you have nothing to do.
 **Updating from 1.0.14 to 1.0.15:** backend and app change (firmware: version number only). Nothing to do by hand: no database, broker or sudoers change.
 **Updating from 1.0.13 to 1.0.14:** backend and app change (firmware: version number only). The database upgrades itself: the refresh-token table gets three columns, and tokens that are signed in now count their 90 days from the upgrade. No broker or sudoers change. `noyyal-admin` now reads `/etc/garden/backend.env` for every command, so run it as before (a `GARDEN_DB` set there is now honoured everywhere).
 **Updating from 1.0.12 to 1.0.13:** backend and app change (firmware: version number only). One manual step: replace the sudoers line (docs/01, step 3d) with the new one that allows only a real system id as argument, then `sudo visudo -c`. Own scripts that call `PUT /api/devices/{id}/config` with `schedules` must now send `base_ver` (the `config.version` they read).
@@ -299,7 +300,7 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | Symptom | Likely cause and fix |
 |---|---|
 | App cannot sign in, "secure connection failed" | Funnel off or wrong address: check `tailscale funnel status` and `/api/health` from a phone on mobile data |
-| The service does not start after an update | Remove these lines from `/etc/systemd/system/garden-backend.service` one at a time, then `sudo systemctl daemon-reload && sudo systemctl restart garden-backend`: `RestrictAddressFamilies`, `ProtectProc`, `SystemCallArchitectures`. Check `sudo journalctl -u garden-backend -n 30`. |
+| The service does not start after an update | Remove the hardening lines (`PrivateTmp`, `ProtectHome`, `ProtectControlGroups`) from `/etc/systemd/system/garden-backend.service` one at a time, then `sudo systemctl daemon-reload && sudo systemctl restart garden-backend`. Check `sudo journalctl -u garden-backend -n 30`. |
 | "Too many requests" in the app | One user sent more than 30 Start/Stop/settings requests in a minute. Wait a minute |
 | "Sign-in is limited for a few minutes" | The flood brake is on (see "Sign-in flood brake"). Wait; it ends by itself, or sign in from a phone that signed in during the last 30 days |
 | "This address is blocked" | `noyyal-admin unblock <ip>` (blocks last 24 hours unless you changed `GARDEN_IP_BLOCK_HOURS`) |
@@ -318,7 +319,7 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | Disk full | `sudo journalctl --vacuum-time=14d`; check `/var/lib/garden` size (the database stays small) |
 
 Do **not** add `NoNewPrivileges=yes` or `ProtectSystem=strict` to the service file: the backend uses `sudo` for the
-broker helper, and those settings would break adding and removing systems.
+broker helper, and those settings would break adding and removing systems. The same goes for every systemd option built on seccomp (`LockPersonality`, `RestrictRealtime`, `RestrictAddressFamilies`, `SystemCallArchitectures`, `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectClock`, `SystemCallFilter`, ...): systemd then sets "no new privileges" by itself, and `sudo` fails with "The \"no new privileges\" flag is set" (adding a system gives "Could not update broker credentials"). Check with `grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status`: it must say 0.
 This is a real trade-off: if the backend were taken over, the attacker could also use that helper. What it can do is limited (the helper accepts only a
 system id and a password in a fixed format, and the sudoers line lists its three actions), but it can change or remove any controller's login.
 Mosquitto's "dynamic security" plugin could replace the helper and allow the full sandbox; that is a larger change to how logins are managed and is not

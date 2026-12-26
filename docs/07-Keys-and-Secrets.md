@@ -13,7 +13,7 @@ Everything secret in Noyyal, in one place: what it is, how to create it, where i
 | **Broker TLS key** `garden.key` | **Yes** | `sudo garden-make-cert` | `/etc/mosquitto/certs/garden.key` | **New key and re-flash every controller** | **Yes** |
 | Broker public key `server_key.h` | No | Printed by `garden-make-cert` | Firmware folder, inside every controller | Print again from the server | Keep with the firmware |
 | Setup Wi-Fi password `SETUP_AP_PASSWORD` | Yes | You choose it (`openssl rand -hex 8`) | Firmware (`garden_valve.ino`) | Flash over USB with a new one | Keep in your notes |
-| **Firmware signing key** `private.key` | **Yes** | `openssl genrsa` (docs/05) | Your PC only | **New pair and re-flash every controller over USB** | **Yes, two places** |
+| **Firmware signing key** `private.key` | **Yes** | `openssl genrsa` (docs/05) | Your PC only | **New pair and re-flash every controller over USB** (or, if the old key is still safe, rotate it over the network: docs/05, "Key rotation") | **Yes, two places** |
 | Firmware signing public key `sign_key.h` | No | `openssl rsa -pubout` | Firmware folder, inside every controller | Derive it again from `private.key` | Keep with the firmware |
 | OTA password | none | Not stored: the backend makes a one-time password for every update | nowhere | n/a | n/a |
 | Firebase service-account key | **Yes** | Firebase console | `/etc/garden/fcm-service-account.json` | Generate a new one | See "Firebase" below |

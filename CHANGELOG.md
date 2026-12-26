@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.6
+Sixth round of review fixes. **The firmware changes (now 1.0.6) and the backend changes.** You have not flashed any controller yet, so flash this build first; the app is unchanged. Upgrade steps for an existing 1.0.5 install: docs/03 ("Updating from 1.0.5 to 1.0.6").
+* **Firmware, replay protection:** Start and network-update commands must carry a proper id (letters/digits, up to 16), and each id is accepted once (the last 16 are remembered in RAM). A repeated copy of a command is ignored, so it cannot reopen the valve after it was stopped.
+* **Firmware, schedules:** each schedule remembers the minute it last started, so a clock step backwards cannot start it twice.
+* **Rollback:** documented key rotation as the practical anti-rollback for this chip (docs/05, docs/07). No code change.
+* **Names:** system names are trimmed and refused when empty or containing control characters (creating and renaming); notification text is cleaned as well.
+* **Broker:** the controllers' port now has `socket_domain ipv4` (a global IPv6 address on the LAN card no longer exposes it) and `max_connections 32`; docs/01 has an outside/IPv6 test.
+* **Admin actions:** at most 10 create/rotate/delete actions per hour (each can restart or reload the broker).
+* Documented, not changed: stray network-update packets can abort an update while the window is open (retry); the "copy password" clipboard clear works only while the app is in the foreground.
+* Not changed (by choice): keeping the daily water budget across a power cut (docs: it resets).
+
 ## 1.0.5
 Fifth round of review fixes. **Only the backend changes** (firmware stays 1.0.4; the app is unchanged). Upgrade steps: docs/03 ("Updating from 1.0.4 to 1.0.5").
 * **Account lockout no longer works against you:** the 5-wrong-passwords lock is now per (user name, address), so a stranger can lock only their own address out of your name. A second brake per name (50 failures in 15 minutes from anywhere) lets only addresses that signed in during the last 30 days try that name.

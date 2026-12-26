@@ -34,6 +34,17 @@ USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
+def clean_name(value):
+    """A system name as typed: surrounding spaces removed, and it must not be empty or contain
+    control characters. Raises ValueError otherwise."""
+    name = str(value).strip()
+    if not name:
+        raise ValueError("The name cannot be empty")
+    if _CONTROL_RE.search(name):
+        raise ValueError("The name contains characters that are not allowed")
+    return name
+
+
 def clean_text(text):
     """Replace control characters (terminal escapes, line breaks) so nothing typed by a stranger
     can change what a terminal shows or fake an extra log line."""
@@ -781,6 +792,7 @@ _STOP_TEXT = {
 
 def notification_text(ev, name, actor=None):
     """(title, body) for a watering event. `actor` is who pressed the button, when known."""
+    name = clean_text(name)
     if ev["event"] == "started":
         if ev.get("source") == "schedule":
             how = "Scheduled run"

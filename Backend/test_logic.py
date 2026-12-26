@@ -488,6 +488,24 @@ class Round5Tests(unittest.TestCase):
         self.assertFalse(f.is_full("admin", now=100 + 2000))           # ages out
 
 
+class Round6Tests(unittest.TestCase):
+    def test_clean_name(self):
+        self.assertEqual(logic.clean_name("  Front lawn "), "Front lawn")
+        for bad in ("", "   ", "\t", "a\x1b[2Jb", "line\nbreak"):
+            with self.assertRaises(ValueError):
+                logic.clean_name(bad)
+
+    def test_notification_text_is_clean(self):
+        title, body = logic.notification_text({"event": "started", "source": "manual", "duration": 60},
+                                              "Lawn\x1b[2J", "bob")
+        self.assertNotIn("\x1b", title)
+
+    def test_broker_limit_shape(self):
+        r = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
+        self.assertEqual([r.allow("broker", now=100 + i) for i in range(12)], [True] * 10 + [False] * 2)
+        self.assertTrue(r.allow("broker", now=100 + 3700))
+
+
 class PasswordHashUpgradeTests(unittest.TestCase):
     def test_new_hash_uses_current_parameters(self):
         h = logic.hash_password("correct horse battery")

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.5","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.6","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -171,6 +171,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.5 to 1.0.6:** the backend, the broker configuration (new `socket_domain ipv4` and `max_connections 32` lines in the 8883 listener: copy them from `deploy/mosquitto-garden.conf`, then `sudo systemctl restart mosquitto`) and the **controller firmware** change. Controllers on 1.0.4 can be updated over the network with a signed 1.0.6 build (docs/05); the app needs no update.
 **Updating from 1.0.4 to 1.0.5:** only the backend changes (copy the files, restart, as above). The firmware (still 1.0.4) and the app need no update; the Android manifest gains one explicit line (docs/02), only needed when you next rebuild the app. After the restart check that `/api/health` on the server shows `"logins_without_address":0`.
 **Updating from 1.0.3 to 1.0.4:** the backend (new service file, stronger password hashes, request limits) and the **controller firmware** change. The firmware fix matters:
 until a controller runs 1.0.4, anyone who has joined its setup Wi-Fi (behind your `SETUP_AP_PASSWORD`) could upload unsigned firmware through the setup page.

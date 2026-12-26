@@ -129,5 +129,9 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] The app title is "Noyyal"; the server field starts with `https://`.
 - [ ] Rotating the phone, dark mode and returning from the background all behave.
 - [ ] Airplane mode gives a clear error, not a crash.
+- [ ] From outside your LAN (mobile data, IPv6 if you have a global address) port 8883 is not reachable.
+- [ ] Creating a system named only spaces is refused ("The name cannot be empty"); a name with leading/trailing spaces is saved trimmed.
+- [ ] More than 10 create/rotate/delete actions within an hour are answered with "Too many system changes" (try rotating the same test system's password repeatedly).
+- [ ] Controller: send the same Start twice by repeating one published command id (`mosquitto_pub -h 127.0.0.1 -p 1883 -u backend -P ... -t garden/<id>/cmd -m '{"cmd":"on","id":"test0001","exp":<now+30>,"duration":20}'` twice, with the valve stopped in between): the second is ignored (serial monitor: "id already seen").
 - [ ] Copying a new system's password: after a minute the clipboard no longer holds it (while the app is still open).
 - [ ] `adb shell dumpsys package com.example.noyyal | grep -i allowBackup` does not list `ALLOW_BACKUP` (or: Android Settings shows no cloud backup for the app).

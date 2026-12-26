@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.4"
+#define FW_VERSION "1.0.6"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -356,10 +356,41 @@ void publishAck(const char* id, const char* cmd, bool ok, const char* reason) {
   mqtt.publish(tAck.c_str(), (const uint8_t*)buf, n, false);
 }
 
+// Replay protection: the last ids of Start / network-update commands. A command whose id was already
+// seen is ignored (no answer: the answer to the first copy was already sent), so a repeated message
+// cannot open the valve again after it was stopped. Kept in RAM; a command is valid for 30 s only.
+static const uint8_t SEEN_IDS = 16;
+static char seenIds[SEEN_IDS][17];
+static uint8_t seenNext = 0;
+
+static bool idLooksValid(const char* id) {
+  size_t n = strlen(id);
+  if (n < 1 || n > 16) return false;
+  for (size_t i = 0; i < n; i++) if (!isalnum((unsigned char)id[i])) return false;
+  return true;
+}
+
+static bool alreadySeen(const char* id) {
+  for (uint8_t i = 0; i < SEEN_IDS; i++) if (!strcmp(seenIds[i], id)) return true;
+  return false;
+}
+
+static void rememberId(const char* id) {
+  strncpy(seenIds[seenNext], id, 16);
+  seenIds[seenNext][16] = 0;
+  seenNext = (seenNext + 1) % SEEN_IDS;
+}
+
 void handleCmd(JsonDocument &d) {
   const char* c  = d["cmd"] | "";
   const char* id = d["id"]  | "";
   if (strlen(id) > 16) id = "";                       // ignore absurd ids
+  if (!strcmp(c, "on") || !strcmp(c, "ota")) {
+    // Start and network-update commands must carry a proper id, and each id works once.
+    if (!idLooksValid(id)) { publishAck("", c, false, "bad"); return; }
+    if (alreadySeen(id)) { Serial.println("Command ignored: id already seen"); return; }
+    rememberId(id);
+  }
   if (!strcmp(c, "on")) {
     // 1. A start command must say until when it is valid, and must not be late. This stops an
     //    old or delayed message from opening the valve. (No clock yet = refuse: fail safe.)
@@ -492,6 +523,7 @@ void checkSchedules() {
     catchUpDone = true;                      // only the first time the clock is valid after boot
     if (cfg.catchUp) catchUpOnce(local);
   }
+  static uint32_t firedKey[3] = {0, 0, 0};   // the minute each schedule last started
   uint32_t key = (uint32_t)(local / 60);     // changes once per minute
   if (key == lastKey) return;
   lastKey = key;
@@ -503,6 +535,8 @@ void checkSchedules() {
     if (!s.en || s.dur == 0) continue;
     if (!(s.days & (1 << t.tm_wday))) continue;
     if (s.h == t.tm_hour && s.m == t.tm_min) {
+      if (firedKey[i] == key) { Serial.println("Schedule skipped: already started this minute"); break; }
+      firedKey[i] = key;                     // a clock step backwards cannot start it twice
       if (!valveOn) { if (!openValve(s.dur, "schedule")) Serial.println("Schedule skipped (daily limit)"); }
       else Serial.println("Schedule skipped: valve already open");
       break;

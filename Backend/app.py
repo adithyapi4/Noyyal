@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -51,6 +51,22 @@ dropped_events = {}                             # system id -> watering events n
 pw_throttle = logic.LoginThrottle()     # "change my password", per username
 # A signed-in user may send at most this many Start/Stop/settings requests per minute.
 user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
+
+
+# Admin actions that restart or reload the broker (a restart drops every controller for a few seconds).
+broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
+
+
+def rate_limit_broker():
+    if not broker_limiter.allow("broker"):
+        raise HTTPException(429, "Too many system changes in the last hour. Wait and try again")
+
+
+def valid_name(value):
+    try:
+        return logic.clean_name(value)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
 
 
 def rate_limit_user(user):
@@ -809,6 +825,8 @@ def get_one_device(dev_id: str, user=Depends(current_user)):
 
 @app.post("/api/devices", status_code=201)
 def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
+    dev_name = valid_name(body.name)
+    rate_limit_broker()
     dev_id = logic.new_device_id()
     with db.connect() as con:
         if con.execute("SELECT 1 FROM devices WHERE id=?", (dev_id,)).fetchone():
@@ -820,7 +838,7 @@ def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
             con.execute(
                 "INSERT INTO devices(id, name, max_run_sec, tz_min, cfg_ver, schedules, created_at) "
                 "VALUES (?,?,?,?,1,'[]',?)",
-                (dev_id, body.name.strip(), logic.DEFAULT_MAX_RUN_SEC, logic.DEFAULT_TZ_MIN,
+                (dev_id, dev_name, logic.DEFAULT_MAX_RUN_SEC, logic.DEFAULT_TZ_MIN,
                  int(time.time())))
     except Exception:
         broker_user("del", dev_id)
@@ -838,6 +856,7 @@ def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
 @app.post("/api/devices/{dev_id}/rotate-password")
 def rotate_password(dev_id: str, user=Depends(require_admin)):
     get_device(user, dev_id)
+    rate_limit_broker()
     password = logic.new_device_password()
     broker_user("set", dev_id, password)
     audit(user["username"], "system_password_rotated", dev_id)
@@ -847,6 +866,7 @@ def rotate_password(dev_id: str, user=Depends(require_admin)):
 @app.delete("/api/devices/{dev_id}", status_code=204)
 def delete_device(dev_id: str, user=Depends(require_admin)):
     row = get_device(user, dev_id)
+    rate_limit_broker()
     audit(user["username"], "system_deleted", dev_id, name=row["name"])
     # 1. If the controller is online: close the valve and wipe its stored schedules.
     bridge.retire_device(row)
@@ -913,7 +933,7 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
                                  or body.tz_min is not None or body.catch_up is not None):
         raise HTTPException(403, "Only an admin can change the name, maximum water time, "
                                  "maximum water per day, timezone or catch-up setting")
-    name = body.name.strip() if body.name else row["name"]
+    name = valid_name(body.name) if body.name is not None else row["name"]
     max_run = body.max_run_sec if body.max_run_sec is not None else row["max_run_sec"]
     max_daily = body.max_daily_sec if body.max_daily_sec is not None else row["max_daily_sec"]
     tz_min = body.tz_min if body.tz_min is not None else row["tz_min"]

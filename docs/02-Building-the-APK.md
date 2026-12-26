@@ -71,7 +71,7 @@ minSdk = 23
    ```
    `allowBackup="false"` keeps Android from copying the app's saved sign-in to a cloud backup or to another phone. (The sign-in is kept in
    Android's encrypted storage; this is an extra layer. If the line is already there, make sure it says `false`.)
-   `usesCleartextTraffic="false"` makes the app refuse plain `http://` connections explicitly (the app only talks to your `https://` Funnel address). The app does not pin the server's certificate: Funnel's certificate renews about every 60 days, so a pin would break the app.
+   `usesCleartextTraffic="false"` makes the app refuse plain `http://` connections explicitly (the app only talks to your `https://` Funnel address). The "copy password" button empties the clipboard after a minute only while the app stays in the foreground (Android refuses background apps access to the clipboard); it is a best-effort convenience, and the controller password is shown only once. The app does not pin the server's certificate: Funnel's certificate renews about every 60 days, so a pin would break the app.
 3. Inside `<application ...>`, next to the existing `<activity>` (not inside it), add:
    ```xml
    <meta-data android:name="com.google.firebase.messaging.default_notification_icon"

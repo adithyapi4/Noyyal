@@ -90,6 +90,11 @@ grep -n bind_interface /etc/mosquitto/conf.d/garden.conf   # must show the line 
 If that card does not come up before Mosquitto starts after a reboot, Mosquitto will not start; then check
 `sudo journalctl -u mosquitto -n 20`. Servers with a fixed LAN address can use `listener 8883 <that address>` instead.
 
+The configuration also has `socket_domain ipv4` (the port answers on IPv4 only, so a global IPv6 address of the same card does not expose it) and `max_connections 32`.
+If Mosquitto refuses to start and the log names one of these options, check `man mosquitto.conf` for your version. **Test from outside** that the port is not reachable:
+from a phone on mobile data (or any network that is not your LAN) try your public IPv6 address if you have one (`ip -6 -br a show "$LAN_IF"`), e.g.
+`nc -vz -w 5 <that IPv6 address> 8883` must time out or be refused. Optionally also allow 8883 only from your LAN in your firewall (`nft`/`ufw`); this server also runs FreePBX, so check its existing firewall first.
+
 **3c. The backend's own broker login.** Make a long random password, note it (you need it in step 4), then create the login:
 
 ```bash
@@ -139,7 +144,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.5","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.6","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
 ```

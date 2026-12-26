@@ -760,6 +760,48 @@ class ApiTests(unittest.TestCase):
         with db.connect() as con:
             self.assertIsNone(con.execute("SELECT 1 FROM devices WHERE id=?", (dev,)).fetchone())
 
+    def _cfg_ver(self, dev):
+        with db.connect() as con:
+            return con.execute("SELECT cfg_ver FROM devices WHERE id=?", (dev,)).fetchone()[0]
+
+    def test_healing_leaves_a_system_that_is_being_deleted_alone(self):
+        dev, h = self.make_system()
+        v = self._cfg_ver(dev)
+        appmod._heal_checked.clear()
+        appmod.bridge.retiring.add(dev)
+        try:
+            appmod._heal_config_version(dev, {"cfgVer": v + 1})      # the controller reports the wipe's higher version
+            self.assertEqual(self._cfg_ver(dev), v)                 # nothing was bumped or republished
+        finally:
+            appmod.bridge.retiring.discard(dev)
+        appmod._heal_checked.clear()
+        appmod._heal_config_version(dev, {"cfgVer": v + 1})          # an ordinary system: healed as before
+        self.assertGreater(self._cfg_ver(dev), v + 1)
+
+    def test_a_system_is_marked_as_retiring_only_while_it_is_deleted(self):
+        dev, h = self.make_system()
+        seen = []
+        real = appmod.bridge.retire_device
+
+        def spy(row):
+            real(row)
+            seen.append(dev in appmod.bridge.retiring)
+        with mock.patch.object(appmod.bridge, "retire_device", spy):
+            r = self.c.request("DELETE", f"/api/devices/{dev}", headers=h, json={"admin_password": PW})
+        self.assertEqual(r.status_code, 204)
+        self.assertEqual(seen, [True])
+        self.assertNotIn(dev, appmod.bridge.retiring)
+
+    def test_a_failed_delete_releases_the_system(self):
+        dev, h = self.make_system()
+        with mock.patch.object(appmod.time, "sleep", side_effect=RuntimeError("boom")):
+            try:
+                self.c.request("DELETE", f"/api/devices/{dev}", headers=h, json={"admin_password": PW})
+            except RuntimeError:
+                pass
+        self.assertNotIn(dev, appmod.bridge.retiring)
+        self.assertGreater(self._cfg_ver(dev), 0)                   # it still exists
+
     # ----------------------------------------------------------- misc
     def test_health_details_only_without_forwarding_headers(self):
         local = TestClient(appmod.app, client=("127.0.0.1", 50000))

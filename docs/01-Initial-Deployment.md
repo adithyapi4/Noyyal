@@ -46,8 +46,7 @@ sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-ba
 Check the libraries for known problems: `sudo /opt/garden-backend/venv/bin/pip install pip-audit && sudo /opt/garden-backend/venv/bin/pip-audit -r /opt/garden-backend/requirements.lock`.
 
 Run the tests. They should end with `OK`. (`httpx` is only needed for `test_api.py`, which tests the whole sign-in and settings API against a temporary database;
-without it those tests are skipped and the output says `skipped=19`. They were written without being able to run them against FastAPI, so if one fails, keep the output and get it reviewed (a maintainer or an issue report) before you start the service:
-it may be a mistake in the test rather than in the backend.)
+without it those tests are skipped and the output says `skipped=19`. With the pinned versions they all pass. If one fails, keep the whole output and do not start the service until you know why.)
 
 ```bash
 cd /opt/garden-backend && sudo ./venv/bin/pip install httpx && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
@@ -167,7 +166,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.45","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.46","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```
@@ -195,7 +194,7 @@ Test **from a phone on mobile data** (Wi-Fi off):
   ```bash
   BASE=https://<server>.<tailnet>.ts.net:8443
   read -rsp 'Admin password: ' PW; echo
-  TOKEN=$(printf '{"username":"<admin>","password":"%s"}' "$PW" | curl -s $BASE/api/login -H 'content-type: application/json' -d @- | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])'); unset PW
+  TOKEN=$(PW="$PW" python3 -c 'import json,os;print(json.dumps({"username":"<admin>","password":os.environ["PW"]}))' | curl -s $BASE/api/login -H 'content-type: application/json' -d @- | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])'); unset PW
   curl -s $BASE/api/ip -H "authorization: Bearer $TOKEN"        # your phone's address and "ip_rules_active":true
   ```
   Then repeat the last call with `-H 'X-Forwarded-For: 1.2.3.4'` added: it must still show YOUR address, not 1.2.3.4 (if it shows 1.2.3.4, the proxy passes a client-supplied header through and address blocking could be dodged: stop, and fix the proxy setup before going on).

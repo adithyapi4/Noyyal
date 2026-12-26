@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.45)
+# 4. API reference (Noyyal 1.0.46)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.45", "time_ok": true, "reported_at": 1790000000.5,
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.46", "time_ok": true, "reported_at": 1790000000.5,
     "relay_ops": 14, "reset_reason": "power_on"
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
@@ -128,7 +128,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin (`limit` 1 to 500; `before` 0 or more; other values: 422) | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.45","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.46","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session
@@ -136,7 +136,7 @@ A notification goes to every admin and every user with access to the system, exc
 ```bash
 BASE=https://<server>.<tailnet>.ts.net:8443
 read -rsp 'Password: ' PW; echo        # typed here, so it is not in `ps` or your shell history
-TOKEN=$(printf '{"username":"alice","password":"%s"}' "$PW" | curl -s $BASE/api/login -H 'content-type: application/json' \
+TOKEN=$(PW="$PW" python3 -c 'import json,os;print(json.dumps({"username":"alice","password":os.environ["PW"]}))' | curl -s $BASE/api/login -H 'content-type: application/json' \
         -d @- | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])'); unset PW
 curl -s $BASE/api/devices -H "authorization: Bearer $TOKEN"
 curl -s $BASE/api/devices/g1a2b3c4d/valve -H "authorization: Bearer $TOKEN" \
@@ -159,3 +159,5 @@ and **read** only `cmd`, `config`. The backend (`backend` login) can do everythi
 | `online` | from controller, retained | `online` / `offline` (the last-will message) |
 
 The backend discards any `state` or `ack` message that is malformed (wrong types, out-of-range numbers, unknown id).
+
+`cfgVer` is the configuration version that is **saved on the controller's flash** (1.0.46). The valve follows a new configuration as soon as it arrives, but the version is reported only once the save has worked (it retries once a minute), so the app shows "applied" only for a configuration that survives a power cut. The API accepts an interval of 2 to 30 days for "every N days"; the app offers 2, 3, 4, 5, 6, 7, 10 and 14.

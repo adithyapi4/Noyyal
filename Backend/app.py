@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.45"
+VERSION = "1.0.46"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -284,6 +284,7 @@ class Bridge:
         self.states = {}      # device id -> (state dict, reported_at)
         self.online = {}      # device id -> "online" | "offline"
         self.known = set()    # ids of systems that exist; messages for any other id are ignored
+        self.retiring = set()  # systems being deleted right now: nothing may republish their settings
         self.on_report = None   # called with (id, state, reported_at) for every status report
         self.on_forget = None   # called with the id of a deleted system
         self.actors = {}        # system id -> (username, "on" | "off", time) of the last button press
@@ -501,6 +502,7 @@ class Bridge:
         """Best effort, only reaches a controller that is online right now: stop any
         watering and wipe its stored schedules, so it cannot keep running them."""
         dev = row["id"]
+        self.retiring.add(dev)       # before the wipe goes out: the controller will report the wipe's higher version
         wipe = logic.device_config_payload(row["cfg_ver"] + 1, row["max_run_sec"],
                                            row["tz_min"], [], False, row["max_daily_sec"])
         if self.connected():
@@ -617,6 +619,8 @@ def _heal_config_version(dev, state):
     """A controller that runs a configuration NEWER than the database knows (the database was restored
     from a backup): move the version past it and publish the stored settings again, so the controller
     takes them and the app does not show a wrong "applied"."""
+    if dev in bridge.retiring:
+        return        # being deleted: its wipe carries a higher version on purpose, and must not be undone
     try:
         v = state.get("cfgVer")
         # A reported version far ahead of the clock-based numbering cannot be genuine: following it would
@@ -1245,12 +1249,16 @@ def delete_device(dev_id: str, body: AdminConfirmIn, request: Request, user=Depe
     confirm_admin(user, body.admin_password, request)
     rate_limit_broker()
     # 1. If the controller is online: close the valve and wipe its stored schedules.
-    bridge.retire_device(row)
-    time.sleep(1.5)                                  # let it apply that before it is cut off
-    # 2. Remove the system from the database FIRST, so that when the broker restarts the
-    #    backend does not republish this system's config on reconnect.
-    with db.connect() as con:
-        con.execute("DELETE FROM devices WHERE id=?", (dev_id,))
+    try:
+        bridge.retire_device(row)
+        time.sleep(1.5)                              # let it apply that before it is cut off
+        # 2. Remove the system from the database FIRST, so that when the broker restarts the
+        #    backend does not republish this system's config on reconnect.
+        with db.connect() as con:
+            con.execute("DELETE FROM devices WHERE id=?", (dev_id,))
+    except BaseException:
+        bridge.retiring.discard(dev_id)              # the delete did not happen: the system is an ordinary one again
+        raise
     audit(user["username"], "system_deleted", dev_id, name=row["name"])   # only once it has happened
     bridge.forget(dev_id)
     try:
@@ -1265,7 +1273,10 @@ def delete_device(dev_id: str, body: AdminConfirmIn, request: Request, user=Depe
                      f"On the server run: sudo {BROKER_HELPER} del {dev_id}")
     finally:
         # 4. Clear every retained message left behind (config, state, online).
-        bridge.clear_device(dev_id)
+        try:
+            bridge.clear_device(dev_id)
+        finally:
+            bridge.retiring.discard(dev_id)
     return Response(status_code=204)
 
 

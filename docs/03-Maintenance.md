@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.45","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.46","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -161,6 +161,12 @@ A consistent copy of the database while the service is running:
 sudo -u garden sqlite3 /var/lib/garden/garden.db ".backup '/var/lib/garden/backup-$(date +%F).db'"
 ```
 
+Backups pile up in `/var/lib/garden/` and hold password and refresh-token hashes, so keep few of them: this removes the ones older than 30 days (run it now and then, or put it in a weekly cron job for root):
+
+```bash
+sudo find /var/lib/garden -maxdepth 1 -name 'backup-*.db' -mtime +30 -delete
+```
+
 A simple full backup into one archive (store it OFF this server, it contains secrets, so keep it private or encrypt it):
 
 ```bash
@@ -193,10 +199,10 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
-**Updating from 1.0.44 to 1.0.45 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend, plus an optional firmware flash.** No app rebuild. The firmware change is a compile-time safety check only (it refuses a build whose `HARD_CEILING_SEC` would not fit the schedule length), so flash it whenever you next flash anyway.
+**Updating from 1.0.45 to 1.0.46 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend, and a firmware flash for the save hardening.** No app rebuild. The backend part (deleting an online system no longer restores its schedules) matters most and can go first. The firmware part makes a failed save to flash visible and retried, and keeps a copy of the previous file; flash it when you are next at the controllers (docs/05 or docs/06), then run the two new checks in docs/08.
 1. Copy all the backend files (PowerShell on your PC; adjust the folder to where you unzipped):
    ```powershell
-   cd C:\Users\you\Downloads\Noyyal-1.0.45\Backend
+   cd C:\Users\you\Downloads\Noyyal-1.0.46\Backend
    scp (Get-ChildItem *.py | ForEach-Object Name) youruser@192.168.1.10:/tmp/
    ```
 2. On the server (from PowerShell: `ssh -t youruser@192.168.1.10`, then):
@@ -207,8 +213,10 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && sleep 2 && curl -s http://127.0.0.1:8765/api/health
    ```
-   The tests should end in `OK` (some tests are skipped on the server: they read the docs, app and firmware files, which are not there). The health check should show `"version":"1.0.45"`. If a test fails, keep the traceback and leave the service stopped.
+   The tests should end in `OK` (some tests are skipped on the server: they read the docs, app and firmware files, which are not there). The health check should show `"version":"1.0.46"`. If a test fails, keep the traceback and leave the service stopped.
 3. If you are coming from a version older than 1.0.35, also follow the older sections below (broker helper, ACL, `/srv/garden-fw`), and read the app and firmware notes there.
+
+**Updating from 1.0.44 to 1.0.45:** **backend, plus an optional firmware flash** (a compile-time check only). Copy every backend file and restart as in the section above; the health check shows `"version":"1.0.45"`.
 
 **Updating from 1.0.43 to 1.0.44:** **backend only.** Copy every backend file and restart, as in the section above; the health check shows `"version":"1.0.44"`.
 
@@ -698,7 +706,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 
 **Sign-in and sessions**
 * **The sign-in brakes can lock the owner out of a *new* address.** After 10 wrong passwords for a name (15 minutes) or 60 failed sign-ins from anywhere (10 minutes, extended while refused attempts keep coming, one hour at most), only addresses that signed in during the last 30 days may try. Phones that are already signed in and known addresses are not affected; `sudo systemctl restart garden-backend` clears the brakes.
-* **Five wrong passwords block an address for 24 hours.** Everyone behind one carrier address (CGNAT) shares it. Refreshing an existing session is not affected; `noyyal-admin unblock` lifts it.
+* **Five wrong passwords block an address for 24 hours,** and that includes wrong passwords typed into the "Your own password" confirmation dialogs (a 12-character password mistyped five times on a phone keyboard blocks your own home address; new sign-ins from it are then refused, existing sessions keep working). Everyone behind one carrier address (CGNAT) shares the block. Refreshing an existing session is not affected; `noyyal-admin unblock` lifts it. Counting confirmations is deliberate: a stolen admin token is exactly what it protects against.
 * **Admin password confirmations share one counter** with "change my password". Someone holding a stolen admin token (30 minutes) could lock those confirmations for 15 minutes.
 * **A lost refresh answer is forgiven later** (1.0.40), for 24 hours (1.0.45): a used-up token is accepted again if it was used less than 24 hours ago, is the last one used up, the token it produced was never used and it was never used twice. A copied old token can win only once; the phone's next refresh then raises the alarm. The address that redeems such a late retry is not recorded as a known address. Tying it to an address would break the case it fixes (a phone retrying on a different network). A phone that is offline for more than a day after a lost answer simply signs in again.
 * **The 120-second refresh grace** (a phone whose answer got lost may ask again) stays as it is.
@@ -714,12 +722,14 @@ Things that were looked at, understood and deliberately left as they are, with t
 * **`noyyal-admin flash` uses the address the controller reports** and shows it with a y/N prompt; the update password is one-time and the image is signed.
 * **Dependencies:** `requirements.txt` has ranges for most packages. The protection is the hash-locked install (docs/01, "Do not skip this step"); check that `/opt/garden-backend/requirements.lock` exists.
 * **Timezone:** a system's timezone is kept at +5:30. The API accepts `tz_min`, but neither the app nor `noyyal-admin` changes it. A schedule's "first day" can be too late for a save for up to a day after a very large timezone change.
+* **The app offers every 2, 3, 4, 5, 6, 7, 10 or 14 days; the API accepts any 2 to 30.** A schedule saved through the API with another interval shows in the app with a custom label.
 * **A system deleted while its controller is offline** keeps its stored schedules and keeps watering by them (it cannot be told), until it is reset or reconfigured.
 
 **Firmware**
 * **Use ESP8266 core 3.1.2** (docs/06). The server key is read in a way that depends on that core's internals.
 * **Setup-portal password** is shared by all controllers (it only opens the setup page, never updates).
 * **The portal's `/update` blocking** relies on the order in which the core registers its routes; the board test is in docs/08.
+* **A configuration that could not be saved to flash** (1.0.46) is still followed by the valve at once, but the controller reports the version that is on flash, so the app does not show "applied" until the save has worked. It retries once a minute and logs on the serial monitor. A save that cannot replace the old file keeps the old file as `config.json.bak`, which is used if `config.json` is missing or unreadable at the next start. Until the broker answers after a restart, a controller that has a clock but no broker connection runs the configuration that was last saved (within the compiled-in ceilings); the broker hands over the newest one again at reconnect.
 * **If `sign_key.h` cannot be read**, the controller turns network updates off completely (USB only) and says so on the serial monitor.
 
 **App**

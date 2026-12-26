@@ -1862,7 +1862,7 @@ class Round31Tests(unittest.TestCase):
 
     def test_the_update_steps_copy_every_backend_file(self):
         doc = self._read("..", "docs", "03-Maintenance.md")
-        section = doc.split("**Updating from 1.0.44 to 1.0.45")[1].split("**Updating from 1.0.43")[0]
+        section = doc.split("**Updating from 1.0.45 to 1.0.46")[1].split("**Updating from 1.0.44")[0]
         self.assertIn("Get-ChildItem *.py", section)
         self.assertIn("sudo cp /tmp/*.py /opt/garden-backend/", section)
 
@@ -1941,6 +1941,69 @@ class Round32Tests(unittest.TestCase):
         doc = self._read("..", "docs", "03-Maintenance.md")
         self.assertNotIn("left floating in this build", doc)
         self.assertIn("With `RELAY_FLOAT_OFF 1` (the example config uses `0`)", doc)
+
+
+class Round33Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_system_being_deleted_is_not_healed(self):
+        src = self._read("app.py")
+        self.assertIn("self.retiring = set()", src)
+        heal = src.split("def _heal_config_version(dev, state):")[1].split("try:")[0]
+        self.assertIn("if dev in bridge.retiring:", heal)
+        retire = src.split("def retire_device(self, row):")[1].split("def clear_device")[0]
+        self.assertLess(retire.index("self.retiring.add(dev)"), retire.index("self.client.publish("))
+        delete = src.split("def delete_device(")[1].split('@app.post("/api/devices/{dev_id}/valve")')[0]
+        self.assertGreaterEqual(delete.count("bridge.retiring.discard(dev_id)"), 2)     # on failure and at the end
+
+    def test_the_firmware_save_is_checked_and_retried(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("bool saveConfig() {", ino)
+        self.assertIn("bool saveSettings() {", ino)
+        self.assertIn('d["cfgVer"]       = cfgSavedVer;', ino)
+        self.assertIn("cfgSavedVer = cfg.ver;", ino)
+        self.assertIn("if (cfgSavePending && saveConfig()) publishState();", ino)
+        self.assertIn("readJsonFileOrBak(\"/config.json\", d)", ino)
+        self.assertIn("readJsonFileOrBak(\"/settings.json\", d)", ino)
+        write = ino.split("bool writeJsonFile(")[1].split("bool saveSettings()")[0]
+        self.assertIn("n != measureJson(d)", write)
+        self.assertIn("LittleFS.rename(path, bak)", write)
+        self.assertIn("LittleFS.rename(bak, path)", write)
+        # the old file is never deleted before the new one is in place
+        self.assertNotIn("LittleFS.remove(path)", write)
+
+    def test_firmware_braces_and_parentheses_balance(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        import re
+        code = re.sub(r"//[^\n]*", "", ino)
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+        code = re.sub(r"'(?:\\.|[^'\\])'", "''", code)
+        for a, b in ("{}", "()", "[]"):
+            self.assertEqual(code.count(a), code.count(b), a + b)
+
+    def test_manage_hint_has_no_fixed_user_name(self):
+        self.assertNotIn("youruser", self._read("manage.py"))
+        self.assertNotIn("youruser", self._read("..", "docs", "05-OTA-Guide.md"))
+
+    def test_login_examples_build_json_safely(self):
+        for name in ("01-Initial-Deployment.md", "04-API.md", "08-Test-Checklist.md"):
+            text = self._read("..", "docs", name)
+            self.assertNotIn("printf '{\"username\"", text, name)
+            self.assertIn("json.dumps", text, name)
+        self.assertNotIn("never been run", self._read("..", "docs", "01-Initial-Deployment.md"))
+        self.assertNotIn("written without being able to run", self._read("..", "docs", "01-Initial-Deployment.md"))
+
+    def test_backup_cleanup_and_new_checks_are_documented(self):
+        self.assertIn("-name 'backup-*.db' -mtime +30 -delete", self._read("..", "docs", "03-Maintenance.md"))
+        checks = self._read("..", "docs", "08-Test-Checklist.md")
+        self.assertIn("A saved setting survives a power cut", checks)
+        self.assertIn("Deleting an online system wipes its schedules", checks)
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.45"
+#define FW_VERSION "1.0.46"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -130,6 +130,11 @@ struct Settings {
 Config   cfg;
 Settings settings;
 bool     shouldSaveSettings = false;
+// What is on flash. The state report names this version, not the one that is only in memory: the app shows a
+// configuration as "applied" only once it has been saved (the valve follows the new one at once either way).
+uint32_t cfgSavedVer        = 0;
+bool     cfgSavePending     = false;     // a save failed: loop() tries again every minute
+bool     settingsSavePending = false;
 
 // MQTT is always TLS on this port. The broker has no unencrypted listener for controllers.
 const uint16_t MQTT_PORT = 8883;
@@ -305,7 +310,7 @@ void publishState() {
   d["last"]         = lastReason;
   d["maxRunSec"]    = cfg.maxRunSec;
   d["dailyLeftSec"] = budgetLeftSec();
-  d["cfgVer"]       = cfg.ver;
+  d["cfgVer"]       = cfgSavedVer;
   d["timeOk"]       = timeOk();
   if (timeOk()) d["ts"] = (uint32_t)time(nullptr);
   d["rssi"]         = WiFi.RSSI();
@@ -374,40 +379,62 @@ void closeValve(const char* why) {
 // ------------------------------------------------------------
 // Flash storage
 // ------------------------------------------------------------
-void loadSettings() {
-  File f = LittleFS.open("/settings.json", "r");
-  if (!f) return;
-  JsonDocument d;
-  if (!deserializeJson(d, f)) {
-    strlcpy(settings.server, d["server"] | "",  sizeof(settings.server));
-    strlcpy(settings.devId,  d["devId"]  | "",  sizeof(settings.devId));
-    strlcpy(settings.pass,   d["pass"]   | "",  sizeof(settings.pass));
-  }
+// Read a JSON file; if it is missing or unreadable (a power cut at the wrong moment), use the previous copy (.bak).
+bool readJsonFile(const char* path, JsonDocument& d) {
+  File f = LittleFS.open(path, "r");
+  if (!f) return false;
+  DeserializationError e = deserializeJson(d, f);
   f.close();
+  return !e;
+}
+
+bool readJsonFileOrBak(const char* path, JsonDocument& d) {
+  if (readJsonFile(path, d)) return true;
+  String bak = String(path) + ".bak";
+  d.clear();
+  if (!readJsonFile(bak.c_str(), d)) { d.clear(); return false; }
+  Serial.printf("%s was missing or unreadable: using the previous copy\n", path);
+  return true;
+}
+
+void loadSettings() {
+  JsonDocument d;
+  if (!readJsonFileOrBak("/settings.json", d)) return;
+  strlcpy(settings.server, d["server"] | "",  sizeof(settings.server));
+  strlcpy(settings.devId,  d["devId"]  | "",  sizeof(settings.devId));
+  strlcpy(settings.pass,   d["pass"]   | "",  sizeof(settings.pass));
 }
 
 // Write a JSON file so that a power cut in the middle cannot leave half a file: write a temporary
-// file first, then rename it over the real one (LittleFS replaces the old file in one step).
+// file first, then rename it over the real one (LittleFS replaces the old file in one step). Where a rename
+// refuses to replace, the old file is moved aside to .bak first and put back if the new one cannot be placed,
+// so there is never a moment without a complete copy. Returns false if nothing new was committed.
 bool writeJsonFile(const char* path, JsonDocument& d) {
   String tmp = String(path) + ".tmp";
+  String bak = String(path) + ".bak";
   File f = LittleFS.open(tmp, "w");
   if (!f) return false;
   size_t n = serializeJson(d, f);
   f.close();
-  if (n == 0) { LittleFS.remove(tmp); return false; }
-  if (!LittleFS.rename(tmp, path)) {          // some versions refuse to replace: remove, then rename
-    LittleFS.remove(path);
-    if (!LittleFS.rename(tmp, path)) { LittleFS.remove(tmp); return false; }
-  }
-  return true;
+  if (n == 0 || n != measureJson(d)) { LittleFS.remove(tmp); return false; }     // nothing written, or the disk is full
+  if (LittleFS.rename(tmp, path)) return true;
+  LittleFS.remove(bak);
+  bool moved = LittleFS.rename(path, bak);
+  if (LittleFS.rename(tmp, path)) { LittleFS.remove(bak); return true; }
+  if (moved) LittleFS.rename(bak, path);                                          // put the old one back
+  LittleFS.remove(tmp);
+  return false;
 }
 
-void saveSettings() {
+bool saveSettings() {
   JsonDocument d;
   d["server"] = settings.server;
   d["devId"]  = settings.devId;
   d["pass"]   = settings.pass;
-  writeJsonFile("/settings.json", d);
+  bool ok = writeJsonFile("/settings.json", d);
+  settingsSavePending = !ok;
+  if (!ok) Serial.println("Could not save the settings; will try again in a minute");
+  return ok;
 }
 
 // A field that is present must have the right type and be in range. A wrong type (a string, a float, a negative number
@@ -511,7 +538,7 @@ void applyConfigJson(JsonVariantConst d) {
   else if (newVer) Serial.println("Settings not fully accepted: the version stays as it was");
 }
 
-void saveConfig() {
+bool saveConfig() {
   JsonDocument d;
   d["ver"]       = cfg.ver;
   d["maxRunSec"] = cfg.maxRunSec;
@@ -529,15 +556,18 @@ void saveConfig() {
     o["m"]    = cfg.s[i].m;
     o["dur"]  = cfg.s[i].dur;
   }
-  writeJsonFile("/config.json", d);
+  bool ok = writeJsonFile("/config.json", d);
+  cfgSavePending = !ok;
+  if (ok) cfgSavedVer = cfg.ver;
+  else Serial.println("Could not save the configuration; the valve follows it, but it is not reported as applied until it is saved. Trying again in a minute");
+  return ok;
 }
 
 void loadConfig() {
-  File f = LittleFS.open("/config.json", "r");
-  if (!f) return;
   JsonDocument d;
-  if (!deserializeJson(d, f)) applyConfigJson(d);
-  f.close();
+  if (!readJsonFileOrBak("/config.json", d)) return;
+  applyConfigJson(d);
+  cfgSavedVer = cfg.ver;                    // this is what is on flash
 }
 
 // ------------------------------------------------------------
@@ -667,8 +697,8 @@ void handleConfig(JsonDocument &d) {
   if (ver != 0 && ver == rejectedVer) return;
   applyConfigJson(d);
   rejectedVer = (ver != 0 && cfg.ver < ver) ? ver : 0;
-  saveConfig();
-  Serial.printf("Config v%u applied (maxRunSec=%u)\n", cfg.ver, cfg.maxRunSec);
+  bool saved = saveConfig();
+  Serial.printf("Config v%u applied%s (maxRunSec=%u)\n", cfg.ver, saved ? "" : " but NOT saved", cfg.maxRunSec);
   publishState();
 }
 
@@ -1090,6 +1120,14 @@ void loop() {
   if (millis() - lastBudgetSave >= BUDGET_SAVE_MS) {
     lastBudgetSave = millis();
     budgetSave();
+  }
+
+  // 3c. A save that failed is tried again once a minute (and reported as applied once it works).
+  static uint32_t lastSaveRetry = 0;
+  if ((cfgSavePending || settingsSavePending) && millis() - lastSaveRetry >= 60000UL) {
+    lastSaveRetry = millis();
+    if (settingsSavePending) saveSettings();
+    if (cfgSavePending && saveConfig()) publishState();
   }
 
   // 4. Heartbeat

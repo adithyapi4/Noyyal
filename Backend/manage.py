@@ -335,7 +335,7 @@ def cmd_flash(a):
     except PermissionError as e:
         # noyyal-admin runs as the "garden" user, which cannot enter your home folder (it is private).
         sys.exit(f"The tool (it runs as the 'garden' user) cannot read {e.filename or 'that file'}: your home folder is private.\n"
-                 "Copy the file to /srv/garden-fw (make it once: sudo install -d -o youruser -g garden -m 750 /srv/garden-fw),\n"
+                 "Copy the file to /srv/garden-fw (make it once: sudo install -d -o $USER -g garden -m 750 /srv/garden-fw),\n"
                  "give the full path, and delete it afterwards:\n"
                  "  cp ~/garden_valve.ino.bin.signed /srv/garden-fw/\n"
                  "  noyyal-admin flash <system id> /srv/garden-fw/garden_valve.ino.bin.signed --dry-run")

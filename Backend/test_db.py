@@ -243,6 +243,14 @@ class Round7Db(Base):
             self.assertEqual(db.remove_all_push_tokens(con, u["id"]), 2)
             self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 1)
 
+    def test_audit_detail_is_always_valid_json(self):
+        import json
+        with db.connect() as con:
+            db.audit_add(con, 1, "x", "t", detail={"big": "a" * 5000})
+            db.audit_add(con, 2, "x", "t", detail={"ok": 1})
+            rows = [json.loads(r["detail"]) for r in con.execute("SELECT detail FROM audit ORDER BY id")]
+        self.assertEqual(rows, [{"truncated": True}, {"ok": 1}])
+
     def test_save_inside_one_transaction_sees_the_latest_row(self):
         """The config save reads and writes in one BEGIN IMMEDIATE transaction: a second writer waits
         and then works from the row the first one wrote (it cannot restore an old value)."""

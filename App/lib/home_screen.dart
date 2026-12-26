@@ -93,6 +93,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     try {
       await Api.instance.changePassword(v[0], v[1]);
+      // The server removed this user's push tokens (so a stolen phone stops getting notices): give it this one again.
+      Push.register();
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Password changed')));

@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.25"
+VERSION = "1.0.26"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -431,7 +431,15 @@ class Bridge:
         info = self.client.publish(f"garden/{dev}/cmd",
                                    json.dumps(payload, separators=(",", ":")),
                                    qos=1, retain=False)
-        return info.rc == mqtt.MQTT_ERR_SUCCESS
+        if info.rc == mqtt.MQTT_ERR_SUCCESS:
+            return True
+        if info.rc == mqtt.MQTT_ERR_NO_CONN:
+            # The link dropped between the check above and the publish. paho keeps a QoS 1 message and sends it
+            # after reconnecting, so it may still reach the controller (within its 30 s expiry). Not "failed":
+            # the app then shows the real outcome (confirmed, or no answer).
+            log.warning("Command for %s queued while the broker link dropped", dev)
+            return "queued"
+        return False
 
     def add_known(self, dev):
         with self.lock:
@@ -789,7 +797,7 @@ def _sha256(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-REFRESH_GRACE_SEC = 30
+REFRESH_GRACE_SEC = 120     # a phone whose answer was lost may retry within this time without being signed out
 
 
 def issue_tokens(con, user_id, family=None, session_start=None):
@@ -1325,6 +1333,7 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?",
                     (hash_password(body.new_password), user["id"]))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others
+        db.remove_all_push_tokens(con, user["id"])   # and cut off their notifications too (this phone registers again)
         tokens = issue_tokens(con, user["id"])      # this device stays signed in
     audit(user["username"], "password_changed")
     return tokens

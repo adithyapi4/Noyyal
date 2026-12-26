@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.25","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.26","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,22 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.25 to 1.0.26:** **backend and app**; the firmware only gets a new version number (optional).
+1. Backend: copy these files to the server (the tests too, so the server's test run matches), then restart:
+   ```bash
+   scp Backend/app.py Backend/db.py Backend/logic.py Backend/push.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/app.py /tmp/db.py /tmp/logic.py /tmp/push.py /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.26"
+   ```
+   The test run should say `OK` (a few skipped is normal). No database change.
+2. App: replace `lib` only, set `version: 1.0.26+1` (or higher) in `pubspec.yaml`, build and install (docs/02 section 8a). With the old app everything still works; only "register this phone again after changing the password" is missing, so after a password change you would sign out and in once to get notifications back.
+3. Check: on the phone, change your password. Then start and stop a watering and confirm you still get the notification. A second phone signed in with the same user is signed out, as before, and no longer receives notifications until it signs in again.
+4. Firmware (optional): only the version text changes.
+
 **Updating from 1.0.24 to 1.0.25:** the **backend** carries the fixes; the firmware and the app only get a new version number, so both are optional.
 1. Backend (do this one): copy these three files from the new `Backend/` folder to the server, then restart:
    ```bash
@@ -340,7 +356,7 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 | "Too many attempts. Try again in N seconds" | That account is locked for 15 minutes after 5 wrong passwords; wait or `noyyal-admin set-password` |
 | Serial monitor: `TLS error 27: Invalid signature` | Only on controllers flashed with 1.0.19 or older on core 3.1.2: the key's point was read without its leading `04`, so every handshake failed at once (70 ms). Flash 1.0.20 or later. Telling sign: the failure takes about 70 ms; a real signature check takes about a second. |
 | System shows Offline | Controller power/Wi-Fi; its serial monitor shows why (docs/06). TLS problem if `server_key.h` does not match the broker's key (`sudo garden-make-cert` reprints it). Wrong ID/password: rotate in the app and re-enter on the controller |
-| Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than 30 s |
+| Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than 30 s (the answer `expired` or `bad`: check `timedatectl` on the server and `time_ok` in the app) |
 | Start refused "clock is not set yet" | The controller has no internet time yet; wait a minute |
 | Start refused "daily water limit ... used up" | The system already watered its maximum in the last 24 hours (see "Daily water limit"). Wait, or an admin raises the limit; a power cut also resets it |
 | Setup page `GardenValve-Setup` shows after every power cut | The router takes longer than `WIFI_CONNECT_TIMEOUT_SEC` (default 240 s) to start: raise it in the sketch and flash again (docs/06) |

@@ -194,8 +194,35 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)   # a lost answer, retried
         with db.connect() as con:                       # after the grace period it is dead
-            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(rt),))
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
+
+    def test_lost_refresh_answer_may_be_retried_for_two_minutes(self):
+        _, tokens = self.auth("alice")
+        rt = tokens["refresh_token"]
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)
+        with db.connect() as con:                       # the retry comes 100 s later: still the same phone
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)
+
+    def test_changing_the_password_removes_push_tokens(self):
+        h, _ = self.auth("alice")
+        self.c.post("/api/push-token", headers=h, json={"token": "t" * 30})
+        r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": NEW_PW})
+        self.assertEqual(r.status_code, 200, r.text)
+        with db.connect() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 0)
+
+    def test_a_publish_that_lost_the_link_is_queued_not_failed(self):
+        b = appmod.Bridge.__new__(appmod.Bridge)
+        b.client = mock.MagicMock()
+        b.client.is_connected.return_value = True
+        b.client.publish.return_value = mock.MagicMock(rc=appmod.mqtt.MQTT_ERR_NO_CONN)
+        self.assertEqual(b.send_command("g1234abcd", {"cmd": "off"}), "queued")
+        b.client.publish.return_value = mock.MagicMock(rc=appmod.mqtt.MQTT_ERR_QUEUE_SIZE)
+        self.assertFalse(b.send_command("g1234abcd", {"cmd": "off"}))
+        b.client.is_connected.return_value = False
+        self.assertFalse(b.send_command("g1234abcd", {"cmd": "off"}))
 
     def test_replaying_a_used_up_token_ends_that_phones_chain_and_is_logged(self):
         _, mine = self.auth("alice")
@@ -203,7 +230,7 @@ class ApiTests(unittest.TestCase):
         rt = mine["refresh_token"]
         newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]
         with db.connect() as con:
-            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(rt),))
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)   # the copy
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": newer}).status_code, 401)  # and its chain
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": other["refresh_token"]}).status_code, 200)
@@ -244,7 +271,7 @@ class ApiTests(unittest.TestCase):
         rt = mine["refresh_token"]
         newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()
         with db.connect() as con:
-            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-200 WHERE token_hash=?", (appmod._sha256(rt),))
         self.c.post("/api/refresh", json={"refresh_token": rt})                      # the replay
         self.assertEqual(self.c.get("/api/me", headers={"Authorization": "Bearer " + newer["access_token"]}).status_code, 401)
 

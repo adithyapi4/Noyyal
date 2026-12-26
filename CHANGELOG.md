@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.26
+**Backend and app** (from the review of 1.0.25); the firmware only has a new version number.
+* **Changing your password now also removes your push tokens.** Before, it signed your other phones out but left their notification registrations, so a stolen phone kept getting "started by <user>" notices. The app registers the phone you changed the password on again straight away.
+* **A Start whose message was queued while the broker link dropped is no longer shown as failed.** If the link dropped between the check and the publish, the library keeps the message and sends it after reconnecting, so the controller could still run it while the app said "failed". That case now counts as sent: the app shows the real outcome (confirmed, or no answer). When the broker is plainly not connected, nothing is queued and the app still says the service is unavailable.
+* **A lost refresh answer can be retried for 2 minutes** (grace period was 30 s) without ending the session as "token reuse".
+* The activity log never stores cut-off JSON: a detail over 2000 characters becomes `{"truncated":true}`.
+* docs/03: the "expired / bad" answer to a Start points to the clock check.
+* Tests: push tokens removed on password change, queued publish, 100 s refresh retry, valid-JSON audit detail; the old grace tests now wait 200 s.
+
 ## 1.0.25
 **Backend** (three small fixes from the last review) and a version number in the firmware and app. No firmware behaviour changed.
 * **Switching an unrelated schedule no longer fails (422) while the controller is offline.** The "every N days needs firmware 1.0.22 or later" check now applies only to an every-N-days schedule that is new, switched on or changed (`logic.new_interval_schedules`). Before, any save with an enabled interval schedule needed the controller to be online and to have reported its firmware.

@@ -292,6 +292,12 @@ def notification_recipients(con, device_id):
 # Rows are never tied to users or systems by a foreign key: the record of what happened
 # stays even after a system or a user is deleted. Old rows are removed by audit_purge().
 
+def _detail_json(detail):
+    """The detail as JSON that is always valid: too long to keep means a marker, never a cut-off string."""
+    text = json.dumps(detail or {}, separators=(",", ":"), default=str)
+    return text if len(text) <= 2000 else '{"truncated":true}'
+
+
 def audit_add(con, now, actor, action, device_id=None, device_name=None,
               command_id=None, detail=None, result=None):
     if device_id and device_name is None:
@@ -301,7 +307,7 @@ def audit_add(con, now, actor, action, device_id=None, device_name=None,
         "INSERT INTO audit(ts, actor, action, device_id, device_name, command_id, detail, result) "
         "VALUES (?,?,?,?,?,?,?,?)",
         (int(now), str(actor)[:64], action, device_id, device_name, command_id,
-         json.dumps(detail or {}, separators=(",", ":"), default=str)[:2000], result))
+         _detail_json(detail), result))
     return cur.lastrowid
 
 
@@ -313,7 +319,7 @@ def audit_set_result(con, command_id, result, extra=None):
     detail = json.loads(row["detail"] or "{}")
     detail.update(extra or {})
     con.execute("UPDATE audit SET result=?, detail=? WHERE id=?",
-                (result, json.dumps(detail, separators=(",", ":"), default=str)[:2000], row["id"]))
+                (result, _detail_json(detail), row["id"]))
     return True
 
 

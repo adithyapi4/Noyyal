@@ -1,0 +1,189 @@
+# 2. Building the Android app (APK)
+
+You need a Windows (or Mac/Linux) PC with Flutter and the Android SDK. All commands below are for
+Windows PowerShell; the folder `Noyyal\App` is the one that came in this package.
+
+The app's Android package name is **`com.example.noyyal`** and its visible name is **Noyyal**.
+
+## 0. One-time PC setup (skip what you already did)
+
+1. Install Flutter (flutter.dev, "Install", Windows) and Android Studio.
+2. Android Studio, Settings, Languages & Frameworks, Android SDK:
+   * SDK Platforms tab: tick the newest Android version.
+   * SDK Tools tab: tick **Android SDK Command-line Tools**, **Android SDK Build-Tools** and **NDK (Side by side)**, then Apply.
+3. Windows Settings, For developers: turn on **Developer Mode** (Flutter needs symbolic links).
+4. In PowerShell:
+   ```powershell
+   flutter doctor --android-licenses     # press y to each
+   flutter doctor -v                     # everything for Android should be ticked
+   ```
+
+## 1. Create the project
+
+```powershell
+cd C:\Users\<you>\develop
+flutter create --org com.youruser --project-name noyyal --platforms android noyyal
+cd noyyal
+```
+
+That makes `com.example.noyyal`. (Already have an older project called `garden_app`? Do not rename it. Create this
+new one, then uninstall the old app from your phone, because a different package name installs as a second app.)
+
+## 2. Copy in the app code
+
+```powershell
+Remove-Item test\widget_test.dart
+Copy-Item -Recurse -Force <path-to>\Noyyal\App\lib\* lib\
+flutter pub add http flutter_secure_storage firebase_core firebase_messaging
+```
+
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.0+1`. The part after `+` is a build number:
+increase it by one every time you build an app you will install over the old one.
+
+## 3. Android settings
+
+Open these files in the `android\app\src\main` and `android\app` folders.
+
+**a. `android\app\build.gradle.kts`** (or `build.gradle`): inside `defaultConfig { ... }` set the minimum Android version.
+The secure-storage package needs 23:
+
+```kotlin
+minSdk = 23
+```
+
+(In the older Groovy file it is `minSdkVersion 23`.)
+
+**b. `android\app\src\main\AndroidManifest.xml`**
+
+1. Just above the `<application` line add these two permissions. **The first one is essential: without it a release
+   build cannot reach the internet** (Flutter only adds it for debug builds).
+   ```xml
+   <uses-permission android:name="android.permission.INTERNET"/>
+   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+   ```
+2. In the `<application` tag set these three attributes (add the ones that are missing, change the existing label):
+   ```xml
+   android:label="Noyyal"
+   android:icon="@mipmap/ic_launcher"
+   android:roundIcon="@mipmap/ic_launcher_round"
+   ```
+3. Inside `<application ...>`, next to the existing `<activity>` (not inside it), add:
+   ```xml
+   <meta-data android:name="com.google.firebase.messaging.default_notification_icon"
+              android:resource="@drawable/ic_stat_drop"/>
+   <meta-data android:name="com.google.firebase.messaging.default_notification_color"
+              android:resource="@color/notification_color"/>
+   ```
+
+**c. The icon.** Copy the contents of `Noyyal\App\android-res\res` into `android\app\src\main\res` (merge, replace when asked).
+`android-res\icon-preview.png` shows how it looks.
+
+## 4. Notifications with Firebase (optional, free)
+
+Skip this section if you do not want notifications; the app works without it, and `firebase_config.dart` can stay empty.
+
+1. Go to console.firebase.google.com, **Add project** (turn Analytics off).
+2. Project settings (gear icon), **Add app**, Android. Package name: `com.example.noyyal`. Skip the other wizard steps.
+3. Download `google-services.json`. You only need to read four values from it (you do not put the file in the project):
+
+   | In `google-services.json` | Put in `lib\firebase_config.dart` |
+   |---|---|
+   | `project_info` > `project_id` | `firebaseProjectId` |
+   | `project_info` > `project_number` | `firebaseSenderId` |
+   | `client[0]` > `client_info` > `mobilesdk_app_id` | `firebaseAppId` |
+   | `client[0]` > `api_key[0]` > `current_key` | `firebaseApiKey` |
+
+4. Project settings > **Service accounts** > **Generate new private key**. This second JSON belongs on the **server**
+   (docs/07, "Firebase"). Never put it in the app or in this folder.
+
+## 5. Try it on your phone
+
+1. On the phone: Settings, About phone, tap *Build number* 7 times; then Developer options, **USB debugging** on.
+2. Connect it by USB and accept the prompt on the phone.
+3. ```powershell
+   flutter devices            # your phone should be listed
+   flutter run
+   ```
+   The first build takes several minutes. Optional: bake your server address into the app so nobody types it:
+   `flutter run --dart-define=SERVER_URL=https://<server>.<tailnet>.ts.net:10000`
+
+## 6. Sign the release (do this once, keep the key forever)
+
+Android only lets you update an installed app with a build signed by **the same key**. Make your own key and
+keep a backup of it (docs/07).
+
+```powershell
+keytool -genkey -v -keystore C:\Users\<you>\noyyal-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias noyyal
+```
+
+(`keytool` is in Android Studio's `jbr\bin` folder if the command is not found.) Choose a strong password and note it.
+
+Create `android\key.properties` (never share or commit this file):
+
+```
+storePassword=<the password>
+keyPassword=<the password>
+keyAlias=noyyal
+storeFile=C:/Users/<you>/noyyal-release.jks
+```
+
+In `android\app\build.gradle.kts`: add these lines at the very top of the file,
+
+```kotlin
+import java.util.Properties
+import java.io.FileInputStream
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+```
+
+and inside the existing `android { ... }` block add the signing configuration, and make the release build use it:
+
+```kotlin
+    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties["keyAlias"] as String
+            keyPassword = keystoreProperties["keyPassword"] as String
+            storeFile = file(keystoreProperties["storeFile"] as String)
+            storePassword = keystoreProperties["storePassword"] as String
+        }
+    }
+```
+
+In the existing `buildTypes { release { ... } }` change the signing line to `signingConfig = signingConfigs.getByName("release")`.
+(If your project has the older Groovy `build.gradle`, follow "Sign the app" in Flutter's *Build and release an Android app* page.)
+
+## 7. Build the APK
+
+```powershell
+flutter clean
+flutter pub get
+flutter build apk --release
+```
+
+The file is `build\app\outputs\flutter-apk\app-release.apk`. Optional, smaller files for modern phones only:
+`flutter build apk --release --split-per-abi` then use `app-arm64-v8a-release.apk`.
+
+## 8. Install it
+
+* Copy the APK to the phone (USB, Drive, WhatsApp to yourself) and open it. Allow "install unknown apps" for that app when asked.
+* Or by cable: `adb install -r build\app\outputs\flutter-apk\app-release.apk`.
+* Give the same APK to your other users the same way.
+
+To release an update later: raise the number after `+` in `version:`, run the three build commands again, and install
+over the old app. Settings and the sign-in survive.
+
+## 9. If something goes wrong
+
+| Symptom | Fix |
+|---|---|
+| Works with `flutter run` but the release APK says it cannot connect | The `INTERNET` permission is missing (step 3b) |
+| `sdkmanager not found` / licences | Install Command-line Tools (step 0) and run `flutter doctor --android-licenses` |
+| Build fails on the NDK | Install the NDK (Side by side) in the Android Studio SDK Manager, then `flutter clean` |
+| "Building with plugins requires symlink support" | Turn on Windows Developer Mode |
+| A counter demo appears | `lib\main.dart` is the template; copy the files from `App\lib` again |
+| "Secure connection failed" at sign-in | The server address must start with `https://` and include `:10000`; check `/api/health` in the phone browser |
+| No notifications | Firebase values empty or wrong; `GARDEN_FCM_CREDENTIALS` not set on the server; notifications blocked in the phone's app settings; check the log line "Push notifications are on" |
+| Build error mentioning `google-services` | You do not need that file or its Gradle plugin; remove them if you added them |
+| After the version update the old app is not replaced | The new APK was signed with a different key. Uninstall once, reinstall, and keep the same key from now on |

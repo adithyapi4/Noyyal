@@ -1,0 +1,873 @@
+"""Garden backend: login, systems (devices), valve control and schedules.
+
+The Android app talks to this over HTTPS (via Tailscale Funnel). This process
+talks to the D1s through the local Mosquitto broker. Run with ONE worker:
+live device state is kept in memory.
+"""
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import secrets
+import subprocess
+import threading
+import time
+from contextlib import asynccontextmanager
+from typing import Literal
+
+import jwt
+import paho.mqtt.client as mqtt
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+import db
+import logic
+import push
+
+log = logging.getLogger("uvicorn.error")
+
+JWT_SECRET = os.environ.get("GARDEN_JWT_SECRET", "")
+MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
+MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
+MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
+MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
+VERSION = "1.0.0"
+FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
+AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
+BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-broker-user")
+
+ACCESS_TTL = 30 * 60              # access token: 30 minutes
+REFRESH_TTL = 90 * 24 * 3600      # refresh token: 90 days
+DEFAULT_ON_SEC = 600              # used when the app does not say how long to water
+
+throttle = logic.LoginThrottle()
+
+# An IP address with this many failed logins inside 24 hours is blocked. 0 hours = it stays
+# blocked until an admin runs "manage.py unblock". Set e.g. GARDEN_IP_BLOCK_HOURS=24 for a timed block.
+IP_FAIL_MAX = int(os.environ.get("GARDEN_IP_FAIL_MAX", "5"))
+IP_BLOCK_HOURS = float(os.environ.get("GARDEN_IP_BLOCK_HOURS", "0"))
+ip_fails = logic.FailCounter(max_fails=IP_FAIL_MAX, window_sec=24 * 3600)
+BLOCKED_MSG = "Too many failed attempts. This address is blocked."
+
+
+def client_ip(request: Request):
+    """The caller's address as reported by the trusted proxy in front of us (Tailscale), or
+    None when we only see the proxy itself. uvicorn (started with --proxy-headers) replaces the
+    peer address with the forwarded one, taking the rightmost untrusted entry, so a value the
+    caller sends in their own X-Forwarded-For cannot hide their real address.
+    With no usable address, per-IP rules are skipped rather than applied to the proxy, which
+    would block everyone at once."""
+    host = request.client.host if request.client else None
+    try:
+        addr = ipaddress.ip_address(host)
+    except (ValueError, TypeError):
+        return None
+    return None if addr.is_loopback else str(addr)
+
+
+def refuse_if_blocked(ip):
+    if not ip:
+        return
+    with db.connect() as con:
+        blocked = db.is_ip_blocked(con, ip, time.time())
+    if blocked:
+        raise HTTPException(403, BLOCKED_MSG)
+
+
+def strike(ip):
+    """Record one failed login from this address. Raises 403 if that tips it over the limit."""
+    if ip and ip_fails.record(ip):
+        with db.connect() as con:
+            db.block_ip(con, ip, time.time(), IP_BLOCK_HOURS)
+        log.warning("BLOCKED %s after %d failed logins", ip, IP_FAIL_MAX)
+        audit("system", "ip_blocked", ip=ip)
+        raise HTTPException(403, BLOCKED_MSG)
+
+
+# ===================================================================== MQTT
+class Bridge:
+    """Keeps the latest state of every device and sends commands / configs."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.states = {}      # device id -> (state dict, reported_at)
+        self.online = {}      # device id -> "online" | "offline"
+        self.known = set()    # ids of systems that exist; messages for any other id are ignored
+        self.on_report = None   # called with (id, state, reported_at) for every status report
+        self.on_forget = None   # called with the id of a deleted system
+        self.actors = {}        # system id -> (username, "on" | "off", time) of the last button press
+        self.commands = {}      # system id -> {command id: entry} (the 5 most recent)
+        self.fw_seen = {}       # system id -> last firmware version reported
+        self.on_ack = None      # called with (id, entry) when a controller answers a command
+        self.on_firmware = None # called with (id, old, new) when the reported firmware changes
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="garden-backend")
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
+        self.client.reconnect_delay_set(1, 30)
+
+    def start(self):
+        self.client.username_pw_set(MQTT_USER, MQTT_PASS)
+        self.client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=30)
+        self.client.loop_start()
+
+    def stop(self):
+        self.client.loop_stop()
+        self.client.disconnect()
+
+    def connected(self):
+        return self.client.is_connected()
+
+    # ---- incoming
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.error("MQTT connect failed: %s", reason_code)
+            return
+        log.info("MQTT connected")
+        rows = []
+        try:
+            with db.connect() as con:
+                rows = con.execute("SELECT * FROM devices").fetchall()
+        except Exception:
+            log.exception("Could not read systems from the database")
+        # Learn which systems exist BEFORE subscribing, so stale retained messages of
+        # deleted systems are ignored instead of being remembered.
+        with self.lock:
+            self.known = {r["id"] for r in rows}
+        client.subscribe([("garden/+/state", 1), ("garden/+/online", 1), ("garden/+/ack", 1)])
+        for row in rows:
+            self.publish_config(row)
+
+    def _on_message(self, client, userdata, msg):
+        parsed = logic.parse_device_topic(msg.topic)
+        if not parsed or len(msg.payload) > 2048:
+            return
+        dev, kind = parsed
+        payload = msg.payload.decode("utf-8", "replace")
+        now = time.time()
+        with self.lock:
+            if dev not in self.known:
+                return
+            if kind == "online":
+                if payload:
+                    self.online[dev] = payload
+                else:
+                    self.online.pop(dev, None)
+                return
+            if kind == "ack":
+                ack = None
+                try:
+                    ack = logic.sanitize_ack(json.loads(payload))
+                except ValueError:
+                    pass
+                entry = self.commands.get(dev, {}).get(ack["id"]) if ack else None
+                if entry is None:
+                    return                     # unknown or malformed: ignore
+                entry.update(ok=ack["ok"], reason=ack["reason"], acked_at=now)
+            elif not payload:
+                self.states.pop(dev, None)
+                return
+        if kind == "ack":
+            if self.on_ack:
+                self.on_ack(dev, dict(entry))
+            return
+        with self.lock:
+            try:
+                state = json.loads(payload)
+            except ValueError:
+                return
+            state = logic.sanitize_state(state)
+            if state is None:
+                log.warning("Discarded a malformed status report from %s", dev)
+                return
+            ts = state.get("ts")
+            reported = ts if isinstance(ts, (int, float)) and abs(ts - now) < 300 else now
+            self.states[dev] = (state, reported)
+            old_fw, new_fw = self.fw_seen.get(dev), state.get("fw")
+            if new_fw:
+                self.fw_seen[dev] = new_fw
+        if old_fw and new_fw and old_fw != new_fw and self.on_firmware:
+            self.on_firmware(dev, old_fw, new_fw)
+        if self.on_report:                 # outside the lock: it only queues work
+            self.on_report(dev, state, reported)
+
+    def note_actor(self, dev, username, action):
+        with self.lock:
+            self.actors[dev] = (username, action, time.time())
+
+    def actor_of(self, dev, ev):
+        """Who pressed the button for this event, if it was within the last two minutes."""
+        with self.lock:
+            entry = self.actors.get(dev)
+        if not entry or time.time() - entry[2] > 120:
+            return None
+        username, action, _ = entry
+        if ev["event"] == "started" and action == "on" and ev.get("source") == "manual":
+            return username
+        if ev["event"] == "stopped" and action == "off" and ev.get("reason") == "manual_off":
+            return username
+        return None
+
+    def register_command(self, dev, cid, action, username, duration):
+        with self.lock:
+            box = self.commands.setdefault(dev, {})
+            box[cid] = {"id": cid, "action": action, "user": username, "duration": duration,
+                        "sent_at": time.time(), "ok": None, "reason": "", "acked_at": None}
+            while len(box) > 5:
+                box.pop(next(iter(box)))
+
+    def drop_command(self, dev, cid):
+        with self.lock:
+            self.commands.get(dev, {}).pop(cid, None)
+
+    def latest_command(self, dev, now):
+        """The most recent command (shown for 10 minutes), as the app displays it."""
+        with self.lock:
+            box = self.commands.get(dev)
+            entry = dict(list(box.values())[-1]) if box else None
+        if not entry or now - entry["sent_at"] > 600:
+            return None
+        return logic.command_view(entry, now)
+
+    def snapshot(self, dev):
+        with self.lock:
+            state, reported = self.states.get(dev, (None, None))
+            return state, self.online.get(dev), reported
+
+    # ---- outgoing
+    def publish_config(self, row):
+        payload = logic.device_config_payload(
+            row["cfg_ver"], row["max_run_sec"], row["tz_min"], json.loads(row["schedules"]),
+            bool(row["catch_up"]))
+        self.client.publish(f"garden/{row['id']}/config",
+                            json.dumps(payload, separators=(",", ":")), qos=1, retain=True)
+
+    def send_command(self, dev, payload):
+        """Commands are never retained, so a device that reconnects later cannot
+        replay an old 'on'."""
+        if not self.connected():
+            return False
+        info = self.client.publish(f"garden/{dev}/cmd",
+                                   json.dumps(payload, separators=(",", ":")),
+                                   qos=1, retain=False)
+        return info.rc == mqtt.MQTT_ERR_SUCCESS
+
+    def add_known(self, dev):
+        with self.lock:
+            self.known.add(dev)
+
+    def forget(self, dev):
+        with self.lock:
+            self.known.discard(dev)
+            self.states.pop(dev, None)
+            self.online.pop(dev, None)
+            self.actors.pop(dev, None)
+            self.commands.pop(dev, None)
+            self.fw_seen.pop(dev, None)
+        if self.on_forget:
+            self.on_forget(dev)
+
+    def retire_device(self, row):
+        """Best effort, only reaches a controller that is online right now: stop any
+        watering and wipe its stored schedules, so it cannot keep running them."""
+        dev = row["id"]
+        wipe = logic.device_config_payload(row["cfg_ver"] + 1, row["max_run_sec"],
+                                           row["tz_min"], [])
+        if self.connected():
+            self.client.publish(f"garden/{dev}/config",
+                                json.dumps(wipe, separators=(",", ":")), qos=1, retain=False)
+            self.send_command(dev, {"cmd": "off"})
+
+    def clear_device(self, dev):
+        """Remove every retained message of a deleted system. Deleting its login restarts
+        the broker, so wait until this backend is connected again first."""
+        deadline = time.time() + 30
+        while not self.connected() and time.time() < deadline:
+            time.sleep(0.5)
+        if not self.connected():
+            log.error("Could not clear retained messages of %s: broker not reachable", dev)
+            return
+        for suffix in ("config", "state", "online"):
+            info = self.client.publish(f"garden/{dev}/{suffix}", None, qos=1, retain=True)
+            try:
+                info.wait_for_publish(timeout=5)
+            except (ValueError, RuntimeError):
+                log.warning("Clearing garden/%s/%s may not have completed", dev, suffix)
+        self.forget(dev)
+
+
+bridge = Bridge()
+
+
+def _recipients(dev):
+    with db.connect() as con:
+        row = con.execute("SELECT name FROM devices WHERE id=?", (dev,)).fetchone()
+        if not row:
+            return None, []
+        return row["name"], [r["token"] for r in db.notification_recipients(con, dev)]
+
+
+def _drop_dead_token(token):
+    with db.connect() as con:
+        db.remove_push_token(con, token)
+
+
+def audit(actor, action, dev=None, name=None, command_id=None, result=None, **detail):
+    """Write one line to the permanent activity log. Never raises: a logging problem must
+    not stop a valve command or a login."""
+    try:
+        with db.connect() as con:
+            db.audit_add(con, time.time(), actor, action, device_id=dev, device_name=name,
+                         command_id=command_id, detail=detail, result=result)
+    except Exception:
+        log.exception("Could not write the activity log")
+
+
+_WHO = {"schedule": "schedule", "catchup": "schedule (catch-up)"}
+
+
+def _audit_watering(ev):
+    who = bridge.actor_of(ev["dev"], ev)
+    if ev["event"] == "started":
+        who = who or _WHO.get(ev.get("source"), "controller")
+        audit(who, "watering_started", ev["dev"], source=ev.get("source"),
+              duration=ev.get("duration"))
+    else:
+        who = who or "controller"
+        audit(who, "watering_stopped", ev["dev"], reason=ev.get("reason"), ran=ev.get("ran"))
+
+
+def _audit_ack(dev, entry):
+    try:
+        with db.connect() as con:
+            db.audit_set_result(con, entry["id"], "confirmed" if entry["ok"] else
+                                (entry["reason"] or "refused"))
+    except Exception:
+        log.exception("Could not record a controller acknowledgement")
+
+
+notifier = push.Notifier(push.FcmSender(FCM_CREDENTIALS), _recipients, _drop_dead_token,
+                         actor_of=bridge.actor_of, on_event=_audit_watering)
+bridge.on_report = notifier.feed
+bridge.on_forget = notifier.forget
+bridge.on_ack = _audit_ack
+bridge.on_firmware = lambda dev, old, new: audit("controller", "firmware_changed", dev,
+                                                 **{"from": old, "to": new})
+
+
+def broker_user(action, dev_id, password=None):
+    """Add / change / remove a device's MQTT login via the small root helper."""
+    try:
+        result = subprocess.run(
+            ["sudo", "-n", BROKER_HELPER, action, dev_id],
+            input=(password + "\n") if password else None,
+            text=True, capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        log.exception("broker helper could not run")
+        raise HTTPException(502, "Could not update broker credentials")
+    if result.returncode != 0:
+        log.error("broker helper failed (%s): %s", result.returncode, result.stderr.strip())
+        raise HTTPException(502, "Could not update broker credentials")
+
+
+# ===================================================================== app
+@asynccontextmanager
+async def lifespan(app):
+    if len(JWT_SECRET) < 32:
+        raise RuntimeError("GARDEN_JWT_SECRET must be set (at least 32 characters)")
+    if not MQTT_PASS:
+        raise RuntimeError("GARDEN_MQTT_PASS must be set")
+    db.init()
+    with db.connect() as con:
+        db.audit_purge(con, time.time() - AUDIT_KEEP_DAYS * 86400)
+    bridge.start()
+    notifier.start()
+    yield
+    notifier.stop()
+    bridge.stop()
+
+
+_docs = os.environ.get("GARDEN_DEBUG_DOCS") == "1"
+app = FastAPI(
+    title="Noyyal backend", version=VERSION, lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _docs else None,
+)
+
+
+# ------------------------------------------------------------------ models
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str = Field(min_length=10, max_length=200)
+
+
+class DeviceCreateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+class ValveIn(BaseModel):
+    action: Literal["on", "off"]
+    duration_sec: int | None = Field(default=None, ge=1, le=logic.HARD_CEILING_SEC)
+
+
+class ScheduleIn(BaseModel):
+    en: bool
+    days: int = Field(ge=0, le=127)          # bit0 = Sunday ... bit6 = Saturday
+    h: int = Field(ge=0, le=23)
+    m: int = Field(ge=0, le=59)
+    dur: int = Field(ge=1, le=logic.HARD_CEILING_SEC)
+
+
+class ConfigIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    max_run_sec: int | None = Field(default=None, ge=logic.MIN_MAX_RUN_SEC,
+                                    le=logic.HARD_CEILING_SEC)
+    tz_min: int | None = Field(default=None, ge=-720, le=840)
+    catch_up: bool | None = None
+    schedules: list[ScheduleIn] | None = Field(default=None, max_length=logic.MAX_SCHEDULES)
+
+
+class PushTokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
+
+
+class NotifyIn(BaseModel):
+    enabled: bool
+
+
+class UserCreateIn(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=logic.MIN_PASSWORD_LEN, max_length=256)
+
+
+class PasswordResetIn(BaseModel):
+    new_password: str = Field(min_length=logic.MIN_PASSWORD_LEN, max_length=256)
+
+
+class PasswordChangeIn(BaseModel):
+    old_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=logic.MIN_PASSWORD_LEN, max_length=256)
+
+
+class UserDevicesIn(BaseModel):
+    device_ids: list[str] = Field(max_length=50)
+
+
+# -------------------------------------------------------------------- auth
+def _sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def issue_tokens(con, user_id):
+    now = int(time.time())
+    access = jwt.encode({"sub": str(user_id), "iat": now, "exp": now + ACCESS_TTL,
+                         "typ": "access"}, JWT_SECRET, algorithm="HS256")
+    refresh = secrets.token_urlsafe(32)
+    con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
+                (_sha256(refresh), user_id, now + REFRESH_TTL))
+    return {"access_token": access, "refresh_token": refresh,
+            "token_type": "bearer", "expires_in": ACCESS_TTL}
+
+
+def current_user(authorization: str = Header(default="")):
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Not signed in")
+    try:
+        claims = jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
+        user_id = int(claims["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError):
+        raise HTTPException(401, "Session expired")
+    if claims.get("typ") != "access":
+        raise HTTPException(401, "Session expired")
+    with db.connect() as con:
+        row = con.execute("SELECT id, username, is_admin FROM users WHERE id=?",
+                          (user_id,)).fetchone()
+    if not row:
+        raise HTTPException(401, "Session expired")
+    return {"id": row["id"], "username": row["username"], "is_admin": bool(row["is_admin"])}
+
+
+def require_admin(user=Depends(current_user)):
+    if not user["is_admin"]:
+        raise HTTPException(403, "Only an admin can do this")
+    return user
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    ip = client_ip(request)
+    refuse_if_blocked(ip)
+    key = body.username.strip().lower()
+    wait = throttle.blocked(key)
+    if wait:
+        log.warning("Login attempt for locked account %r from %s", key, ip or "unknown address")
+        strike(ip)
+        raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
+    with db.connect() as con:
+        row = con.execute("SELECT id, pw_hash FROM users WHERE username=?", (key,)).fetchone()
+        ok = logic.verify_password(body.password, row["pw_hash"] if row else logic.DUMMY_HASH)
+        if row and ok:
+            throttle.success(key)
+            audit(key, "login", ip=ip)
+            con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
+            return issue_tokens(con, row["id"])
+    # Wrong username or password.
+    if row:                              # only real accounts are tracked (bounded memory)
+        throttle.fail(key)
+    log.warning("Failed login for %r from %s", key, ip or "unknown address")
+    audit(key[:64], "login_failed", ip=ip)
+    strike(ip)
+    raise HTTPException(401, "Wrong username or password")
+
+
+@app.post("/api/refresh")
+def refresh(body: RefreshIn, request: Request):
+    refuse_if_blocked(client_ip(request))
+    token_hash = _sha256(body.refresh_token)
+    with db.connect() as con:
+        row = con.execute("SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=?",
+                          (token_hash,)).fetchone()
+        if not row or row["expires_at"] < time.time():
+            raise HTTPException(401, "Session expired")
+        con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (token_hash,))
+        return issue_tokens(con, row["user_id"])
+
+
+@app.post("/api/logout", status_code=204)
+def logout(body: RefreshIn):
+    with db.connect() as con:
+        con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (_sha256(body.refresh_token),))
+    return Response(status_code=204)
+
+
+# ----------------------------------------------------------------- devices
+def get_device(user, dev_id):
+    if not logic.DEVICE_ID_RE.match(dev_id):
+        raise HTTPException(404, "Unknown system")
+    with db.connect() as con:
+        row = db.get_visible_device(con, user, dev_id)
+    if not row:
+        raise HTTPException(404, "Unknown system")   # same answer for "hidden" and "missing"
+    return row
+
+
+def device_view(row, user=None):
+    state, online, reported_at = bridge.snapshot(row["id"])
+    notify = True
+    if user is not None:
+        with db.connect() as con:
+            notify = db.notify_enabled(con, user["id"], row["id"])
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "notify": notify,        # this user's own switch; nobody else can change it
+        "config": {
+            "version": row["cfg_ver"],
+            "max_run_sec": row["max_run_sec"],
+            "tz_min": row["tz_min"],
+            "catch_up": bool(row["catch_up"]),
+            "schedules": json.loads(row["schedules"]),
+        },
+        "status": logic.build_status(state, online, reported_at, row["cfg_ver"], time.time()),
+        "command": bridge.latest_command(row["id"], time.time()),
+    }
+
+
+@app.get("/api/ip")
+def my_address(request: Request):
+    """Shows the caller the address this server sees. Use it once to check that per-IP
+    blocking can work: open it from a phone on mobile data."""
+    ip = client_ip(request)
+    return {"ip": ip, "ip_rules_active": ip is not None}
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "mqtt": bridge.connected(), "version": VERSION}
+
+
+@app.get("/api/devices")
+def list_devices(user=Depends(current_user)):
+    with db.connect() as con:
+        rows = db.visible_devices(con, user)
+    return [device_view(r, user) for r in rows]
+
+
+@app.get("/api/devices/{dev_id}")
+def get_one_device(dev_id: str, user=Depends(current_user)):
+    return device_view(get_device(user, dev_id), user)
+
+
+@app.post("/api/devices", status_code=201)
+def create_device(body: DeviceCreateIn, user=Depends(require_admin)):
+    dev_id = logic.new_device_id()
+    with db.connect() as con:
+        if con.execute("SELECT 1 FROM devices WHERE id=?", (dev_id,)).fetchone():
+            raise HTTPException(500, "Please try again")   # id clash; practically never
+    password = logic.new_device_password()
+    broker_user("add", dev_id, password)
+    try:
+        with db.connect() as con:
+            con.execute(
+                "INSERT INTO devices(id, name, max_run_sec, tz_min, cfg_ver, schedules, created_at) "
+                "VALUES (?,?,?,?,1,'[]',?)",
+                (dev_id, body.name.strip(), logic.DEFAULT_MAX_RUN_SEC, logic.DEFAULT_TZ_MIN,
+                 int(time.time())))
+    except Exception:
+        broker_user("del", dev_id)
+        raise
+    row = get_device(user, dev_id)
+    bridge.add_known(dev_id)
+    bridge.publish_config(row)
+    audit(user["username"], "system_created", dev_id, name=row["name"])
+    view = device_view(row, user)
+    # Shown once: type these into the controller's setup page. Only a hash is kept by the broker.
+    view["credentials"] = {"device_id": dev_id, "password": password}
+    return view
+
+
+@app.post("/api/devices/{dev_id}/rotate-password")
+def rotate_password(dev_id: str, user=Depends(require_admin)):
+    get_device(user, dev_id)
+    password = logic.new_device_password()
+    broker_user("set", dev_id, password)
+    audit(user["username"], "system_password_rotated", dev_id)
+    return {"device_id": dev_id, "password": password}
+
+
+@app.delete("/api/devices/{dev_id}", status_code=204)
+def delete_device(dev_id: str, user=Depends(require_admin)):
+    row = get_device(user, dev_id)
+    audit(user["username"], "system_deleted", dev_id, name=row["name"])
+    # 1. If the controller is online: close the valve and wipe its stored schedules.
+    bridge.retire_device(row)
+    time.sleep(1.5)                                  # let it apply that before it is cut off
+    # 2. Remove the system from the database FIRST, so that when the broker restarts the
+    #    backend does not republish this system's config on reconnect.
+    with db.connect() as con:
+        con.execute("DELETE FROM devices WHERE id=?", (dev_id,))
+    bridge.forget(dev_id)
+    try:
+        # 3. Remove its broker login. The helper restarts the broker, which also
+        #    disconnects the controller if it is still connected.
+        broker_user("del", dev_id)
+    finally:
+        # 4. Clear every retained message left behind (config, state, online).
+        bridge.clear_device(dev_id)
+    return Response(status_code=204)
+
+
+@app.post("/api/devices/{dev_id}/valve")
+def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
+    row = get_device(user, dev_id)
+    if body.action == "on":
+        _, online, _ = bridge.snapshot(dev_id)
+        if online != "online":
+            raise HTTPException(409, "This system is offline")
+        duration = body.duration_sec or min(DEFAULT_ON_SEC, row["max_run_sec"])
+        if duration > row["max_run_sec"]:
+            raise HTTPException(
+                422, f"Duration is more than the maximum water time ({row['max_run_sec']} s)")
+        state, _, reported_at = bridge.snapshot(dev_id)
+        current = logic.build_status(state, None, reported_at, row["cfg_ver"], time.time())
+        if current["valve"] == "on":
+            raise HTTPException(409, "Already watering. Stop it first if you want to restart.")
+        payload = {"cmd": "on", "duration": duration}
+    else:
+        duration = None
+        payload = {"cmd": "off"}          # always allowed, even if it looks offline
+    # Every command carries an id (the controller echoes it in its answer) and an expiry time
+    # (a controller that gets it late ignores it).
+    cid = logic.new_command_id()
+    payload["id"] = cid
+    payload["exp"] = int(time.time()) + logic.CMD_TTL_SEC
+    bridge.register_command(dev_id, cid, body.action, user["username"], duration)
+    audit(user["username"], "valve_command", dev_id, command_id=cid,
+          op=body.action, duration=duration)
+    if not bridge.send_command(dev_id, payload):
+        bridge.drop_command(dev_id, cid)
+        _audit_ack(dev_id, {"id": cid, "ok": False, "reason": "not_sent"})
+        raise HTTPException(503, "Message service unavailable, try again")
+    bridge.note_actor(dev_id, user["username"], body.action)
+    return {"sent": True, "command": payload, "command_id": cid}
+
+
+@app.put("/api/devices/{dev_id}/config")
+def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
+    row = get_device(user, dev_id)
+    # Everyone who can see a system may edit its schedules. The safety cap
+    # (maximum water time), the name and the timezone are admin-only.
+    if not user["is_admin"] and (body.name is not None or body.max_run_sec is not None
+                                 or body.tz_min is not None or body.catch_up is not None):
+        raise HTTPException(403, "Only an admin can change the name, maximum water time, "
+                                 "timezone or catch-up setting")
+    name = body.name.strip() if body.name else row["name"]
+    max_run = body.max_run_sec if body.max_run_sec is not None else row["max_run_sec"]
+    tz_min = body.tz_min if body.tz_min is not None else row["tz_min"]
+    catch_up = body.catch_up if body.catch_up is not None else bool(row["catch_up"])
+    schedules = ([s.model_dump() for s in body.schedules] if body.schedules is not None
+                 else json.loads(row["schedules"]))
+    try:
+        clean = logic.validate_config(max_run, tz_min, schedules)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    with db.connect() as con:
+        con.execute(
+            "UPDATE devices SET name=?, max_run_sec=?, tz_min=?, schedules=?, catch_up=?, cfg_ver=cfg_ver+1 "
+            "WHERE id=?",
+            (name, clean["max_run_sec"], clean["tz_min"], json.dumps(clean["schedules"]), 1 if catch_up else 0, dev_id))
+    old = row
+    row = get_device(user, dev_id)
+    changed = []
+    for key, label in (("name", "name"), ("max_run_sec", "maximum water time"),
+                       ("tz_min", "timezone"), ("catch_up", "catch-up"),
+                       ("schedules", "schedules")):
+        if old[key] != row[key]:
+            changed.append(label if key == "schedules" else f"{label} {old[key]} → {row[key]}")
+    if changed:
+        audit(user["username"], "config_changed", dev_id, changed=changed)
+    bridge.publish_config(row)
+    return device_view(row, user)
+
+
+# ----------------------------------------------------------- notifications
+@app.post("/api/push-token", status_code=204)
+def register_push_token(body: PushTokenIn, user=Depends(current_user)):
+    """The app registers this phone so it can receive watering notifications."""
+    with db.connect() as con:
+        db.save_push_token(con, user["id"], body.token, int(time.time()))
+    return Response(status_code=204)
+
+
+@app.post("/api/push-token/unregister", status_code=204)
+def unregister_push_token(body: PushTokenIn, user=Depends(current_user)):
+    with db.connect() as con:
+        db.remove_push_token(con, body.token, user["id"])
+    return Response(status_code=204)
+
+
+@app.put("/api/devices/{dev_id}/notifications")
+def set_notifications(dev_id: str, body: NotifyIn, user=Depends(current_user)):
+    """Switch notifications for one system on or off, for the signed-in user only.
+    There is deliberately no way to change this for someone else, admin or not."""
+    row = get_device(user, dev_id)
+    with db.connect() as con:
+        db.set_notify(con, user["id"], dev_id, body.enabled)
+    return device_view(row, user)
+
+
+# ------------------------------------------------------------------- users
+def _user_row(con, user_id):
+    row = con.execute("SELECT id, username, is_admin FROM users WHERE id=?",
+                      (user_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Unknown user")
+    return row
+
+
+def _user_view(con, row):
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "is_admin": bool(row["is_admin"]),
+        # admins see everything, so their list is not used
+        "device_ids": [] if row["is_admin"] else db.user_device_ids(con, row["id"]),
+    }
+
+
+@app.get("/api/me")
+def me(user=Depends(current_user)):
+    return user
+
+
+@app.post("/api/me/password")
+def change_my_password(body: PasswordChangeIn, user=Depends(current_user)):
+    with db.connect() as con:
+        row = con.execute("SELECT pw_hash FROM users WHERE id=?", (user["id"],)).fetchone()
+        if not logic.verify_password(body.old_password, row["pw_hash"]):
+            raise HTTPException(403, "Current password is wrong")
+        con.execute("UPDATE users SET pw_hash=? WHERE id=?",
+                    (logic.hash_password(body.new_password), user["id"]))
+        con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user["id"],))  # sign out others
+        tokens = issue_tokens(con, user["id"])      # this device stays signed in
+    audit(user["username"], "password_changed")
+    return tokens
+
+
+@app.get("/api/users")
+def list_users(admin=Depends(require_admin)):
+    with db.connect() as con:
+        rows = con.execute("SELECT id, username, is_admin FROM users ORDER BY id").fetchall()
+        return [_user_view(con, r) for r in rows]
+
+
+@app.post("/api/users", status_code=201)
+def create_user(body: UserCreateIn, admin=Depends(require_admin)):
+    """Creates a regular user with no systems. Admin accounts are only made with manage.py."""
+    name = body.username.strip().lower()
+    if not logic.USERNAME_RE.match(name):
+        raise HTTPException(422, "Username must be 3-32 characters: a-z 0-9 . _ -")
+    with db.connect() as con:
+        if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+            raise HTTPException(409, "That username is taken")
+        cur = con.execute(
+            "INSERT INTO users(username, pw_hash, is_admin, created_at) VALUES (?,?,0,?)",
+            (name, logic.hash_password(body.password), int(time.time())))
+        view = _user_view(con, _user_row(con, cur.lastrowid))
+    audit(admin["username"], "user_created", user=name)
+    return view
+
+
+@app.delete("/api/users/{user_id}", status_code=204)
+def delete_user(user_id: int, admin=Depends(require_admin)):
+    if user_id == admin["id"]:
+        raise HTTPException(400, "You cannot delete your own account")
+    with db.connect() as con:
+        target = _user_row(con, user_id)["username"]
+        con.execute("DELETE FROM users WHERE id=?", (user_id,))
+    audit(admin["username"], "user_deleted", user=target)
+    return Response(status_code=204)
+
+
+@app.put("/api/users/{user_id}/devices")
+def set_user_devices(user_id: int, body: UserDevicesIn, admin=Depends(require_admin)):
+    """Choose exactly which systems this user can see (replaces the previous list)."""
+    with db.connect() as con:
+        row = _user_row(con, user_id)
+        if row["is_admin"]:
+            raise HTTPException(422, "Admins can already see every system")
+        try:
+            db.set_user_devices(con, user_id, body.device_ids)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        view = _user_view(con, row)
+    audit(admin["username"], "user_access_changed", user=row["username"],
+          systems=body.device_ids)
+    return view
+
+
+@app.put("/api/users/{user_id}/password", status_code=204)
+def reset_password(user_id: int, body: PasswordResetIn, admin=Depends(require_admin)):
+    with db.connect() as con:
+        target = _user_row(con, user_id)["username"]
+        con.execute("UPDATE users SET pw_hash=? WHERE id=?",
+                    (logic.hash_password(body.new_password), user_id))
+        con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (user_id,))
+    audit(admin["username"], "user_password_reset", user=target)
+    return Response(status_code=204)
+
+
+# ------------------------------------------------------------------- activity log
+@app.get("/api/audit")
+def activity_log(limit: int = 100, before: int | None = None, device_id: str | None = None,
+                 admin=Depends(require_admin)):
+    """The permanent record of who did what (admins only), newest first."""
+    now = time.time()
+    with db.connect() as con:
+        rows = db.audit_list(con, limit=limit, before_id=before, device_id=device_id)
+    return [logic.audit_line(r, now) for r in rows]

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Shortcut for the admin tool. Install:  sudo install -m 755 deploy/noyyal-admin /usr/local/bin/noyyal-admin
+# Use:  noyyal-admin list      noyyal-admin create-user alice --admin      noyyal-admin --help
+exec sudo -u garden /opt/garden-backend/venv/bin/python /opt/garden-backend/manage.py "$@"

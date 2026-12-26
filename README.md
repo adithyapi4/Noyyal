@@ -1,0 +1,58 @@
+# Noyyal 1.0
+
+A home garden watering system you own end to end.
+
+* **Controllers**: ESP8266 (Wemos/LOLIN D1 mini) + relay + solenoid valve. Schedules run on the controller itself.
+* **Backend**: Python (FastAPI) + Mosquitto on your home Debian server, published to the internet with Tailscale Funnel (no domain needed).
+* **App**: Android app "Noyyal" (Flutter) with login, systems, Start/Stop, schedules, notifications and an admin area.
+
+```
+ Phone (Noyyal app) ──HTTPS──► Tailscale Funnel ──► Backend (127.0.0.1:8765) ──► SQLite
+                                                       │  MQTT, this machine only (127.0.0.1:1883)
+                                                       ▼
+                                                  Mosquitto ◄──TLS 8883 (LAN)──► Controllers (valve + relay)
+                                                       │
+                       Firebase Cloud Messaging ◄──────┘ (optional: watering notifications)
+```
+
+## Folder map
+
+| Folder | What is in it |
+|---|---|
+| `Backend/` | The server: `app.py` (API), `manage.py` (admin tool), tests, and `deploy/` (service file, broker config, scripts) |
+| `Firmware/garden_valve/` | The Arduino sketch (`garden_valve.ino`) and `server_key.h` (the broker's public key, you generate it) |
+| `App/` | `lib/` (all the app's Dart code) and `android-res/` (launcher icon + notification icon) |
+| `docs/` | The guides below |
+
+## Documentation: read in this order for a first install
+
+| # | Guide | Use it to |
+|---|---|---|
+| 1 | [Initial deployment](docs/01-Initial-Deployment.md) | Set up the server, broker, backend, Funnel and the first admin |
+| 2 | [Key generation and secrets](docs/07-Keys-and-Secrets.md) | Create every key/password, know where each lives, back them up (also: should I keep the Firebase JSONs?) |
+| 3 | [USB flashing](docs/06-USB-Flashing-Guide.md) | Put the firmware on a controller the first time |
+| 4 | [Building the APK](docs/02-Building-the-APK.md) | Create the Flutter project, add Firebase, build and install the app |
+| 5 | [Test checklist](docs/08-Test-Checklist.md) | Check everything works before you rely on it |
+| - | [OTA updates](docs/05-OTA-Guide.md) | Update a controller's firmware from the server, no cable |
+| - | [Maintenance](docs/03-Maintenance.md) | Daily commands, backups, updating, troubleshooting |
+| - | [API reference](docs/04-API.md) | Every endpoint and the MQTT message format |
+
+## How it keeps the water under control
+
+* **Maximum water time**: each system has one. Every opening, manual or scheduled, is capped by it, and the controller enforces it by itself (hard ceiling 4 hours). Only an admin can change it.
+* A new **Start while already watering is refused** (so repeated presses cannot extend a run).
+* Every Start carries an **expiry (30 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
+* The valve is **closed whenever power is lost** and when the controller restarts. Optional **catch-up** resumes a schedule whose time window is still open after a restart.
+* A controller works from its **stored schedules even if the server or internet is down** (it needs only the clock, from the internet).
+* What is *not* in 1.0: an independent hardware cutoff. A software bug or a stuck relay could still leave the valve open. If a flood would be costly, add a mechanical timer or a second relay on its own timer.
+
+## Security summary
+
+* App to server: HTTPS (Tailscale Funnel). Sign-in with short-lived tokens; per-account lockout; **an IP address is blocked after 5 wrong passwords**.
+* Controller to broker: **MQTT over TLS only**, pinned to your broker's key; each controller can only read its own commands/settings and write its own status.
+* Admin-only: creating systems and users, who sees what, the maximum water time, the activity log.
+* Everything important is written to a permanent **activity log** (Admin > Activity, or `manage.py audit`).
+
+## Version
+
+1.0.0 (see `CHANGELOG.md`). Backend `/api/health` reports it, the controller reports it as `fw`.

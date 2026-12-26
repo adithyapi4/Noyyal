@@ -1,0 +1,46 @@
+#!/bin/bash
+# Root-only helper: adds / changes / removes ONE device login in the Mosquitto
+# password file. The backend (user "garden") may run only this script via sudo.
+#
+#   garden-broker-user add|set <device-id>   password is read from stdin
+#   garden-broker-user del <device-id>
+#
+# The device id must look like g + 8 hex characters, so this script can never
+# touch the "backend" login or anything else.
+set -euo pipefail
+
+PASSWD_FILE=/etc/mosquitto/passwd
+action="${1:-}"
+id="${2:-}"
+
+[[ "$id" =~ ^g[0-9a-f]{8}$ ]] || { echo "bad device id" >&2; exit 2; }
+
+# A reload re-reads the password file but leaves already-connected clients connected.
+# When a login is replaced or removed we must also drop that client's open connection,
+# which needs a restart (controllers reconnect on their own within seconds).
+case "$action" in
+  add)
+    IFS= read -r -n 64 pw || true
+    [[ "$pw" =~ ^[a-z0-9]{12,40}$ ]] || { echo "bad password format" >&2; exit 2; }
+    mosquitto_passwd -b "$PASSWD_FILE" "$id" "$pw"
+    how=reload
+    ;;
+  set)
+    IFS= read -r -n 64 pw || true
+    [[ "$pw" =~ ^[a-z0-9]{12,40}$ ]] || { echo "bad password format" >&2; exit 2; }
+    mosquitto_passwd -b "$PASSWD_FILE" "$id" "$pw"
+    how=restart
+    ;;
+  del)
+    mosquitto_passwd -D "$PASSWD_FILE" "$id"
+    how=restart
+    ;;
+  *)
+    echo "usage: $0 add|set|del <device-id>" >&2
+    exit 2
+    ;;
+esac
+
+chown mosquitto:mosquitto "$PASSWD_FILE"
+chmod 640 "$PASSWD_FILE"
+systemctl "$how" mosquitto

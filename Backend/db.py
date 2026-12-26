@@ -1,0 +1,265 @@
+"""SQLite storage shared by the API (app.py) and the admin tool (manage.py)."""
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+
+DB_PATH = os.environ.get("GARDEN_DB", "/var/lib/garden/garden.db")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    username   TEXT UNIQUE NOT NULL,
+    pw_hash    TEXT NOT NULL,
+    is_admin   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS devices (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    max_run_sec INTEGER NOT NULL,
+    tz_min      INTEGER NOT NULL,
+    cfg_ver     INTEGER NOT NULL DEFAULT 1,
+    schedules   TEXT NOT NULL DEFAULT '[]',
+    catch_up    INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_access (
+    user_id   INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+    device_id TEXT    NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, device_id)
+);
+CREATE TABLE IF NOT EXISTS blocked_ips (
+    ip         TEXT PRIMARY KEY,
+    blocked_at INTEGER NOT NULL,
+    until      INTEGER NOT NULL DEFAULT 0      -- 0 = until an admin unblocks it
+);
+CREATE TABLE IF NOT EXISTS push_tokens (
+    token      TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notify_prefs (
+    user_id   INTEGER NOT NULL REFERENCES users(id)   ON DELETE CASCADE,
+    device_id TEXT    NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    enabled   INTEGER NOT NULL,
+    PRIMARY KEY (user_id, device_id)
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,
+    actor       TEXT    NOT NULL,
+    action      TEXT    NOT NULL,
+    device_id   TEXT,
+    device_name TEXT,           -- the name at that time (the system may be deleted later)
+    command_id  TEXT,
+    detail      TEXT    NOT NULL DEFAULT '{}',
+    result      TEXT
+);
+CREATE INDEX IF NOT EXISTS audit_ts  ON audit(ts);
+CREATE INDEX IF NOT EXISTS audit_cmd ON audit(command_id);
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+"""
+
+
+@contextmanager
+def connect():
+    """One short-lived connection per use (thread-safe). Commits on success."""
+    con = sqlite3.connect(DB_PATH, timeout=10)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield con
+        con.commit()
+    finally:
+        con.close()
+
+
+def migrate(con):
+    """Bring an older database up to date."""
+    cols = [r["name"] for r in con.execute("PRAGMA table_info(users)")]
+    if "is_admin" not in cols:
+        con.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+    dcols = [r["name"] for r in con.execute("PRAGMA table_info(devices)")]
+    if "catch_up" not in dcols:
+        con.execute("ALTER TABLE devices ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0")
+
+
+def init():
+    with connect() as con:
+        con.executescript(SCHEMA)
+        migrate(con)
+
+
+# ------------------------------------------------------------- permissions
+# A "user" here is a dict: {"id": int, "username": str, "is_admin": bool}.
+# Admins see every system. Everyone else sees only the systems granted to them.
+
+def count_admins(con):
+    return con.execute("SELECT COUNT(*) AS c FROM users WHERE is_admin=1").fetchone()["c"]
+
+
+def visible_devices(con, user):
+    if user["is_admin"]:
+        return con.execute("SELECT * FROM devices ORDER BY created_at, id").fetchall()
+    return con.execute(
+        "SELECT d.* FROM devices d JOIN device_access a ON a.device_id = d.id "
+        "WHERE a.user_id=? ORDER BY d.created_at, d.id", (user["id"],)).fetchall()
+
+
+def get_visible_device(con, user, dev_id):
+    if user["is_admin"]:
+        return con.execute("SELECT * FROM devices WHERE id=?", (dev_id,)).fetchone()
+    return con.execute(
+        "SELECT d.* FROM devices d JOIN device_access a ON a.device_id = d.id "
+        "WHERE d.id=? AND a.user_id=?", (dev_id, user["id"])).fetchone()
+
+
+def user_device_ids(con, user_id):
+    return [r["device_id"] for r in con.execute(
+        "SELECT device_id FROM device_access WHERE user_id=? ORDER BY device_id", (user_id,))]
+
+
+def set_user_devices(con, user_id, device_ids):
+    """Replace the list of systems a user can see. Nothing changes if any id is unknown."""
+    ids = list(dict.fromkeys(device_ids))
+    for dev_id in ids:
+        if not con.execute("SELECT 1 FROM devices WHERE id=?", (dev_id,)).fetchone():
+            raise ValueError(f"Unknown system: {dev_id}")
+    con.execute("DELETE FROM device_access WHERE user_id=?", (user_id,))
+    con.executemany("INSERT INTO device_access(user_id, device_id) VALUES (?,?)",
+                    [(user_id, d) for d in ids])
+
+
+# ------------------------------------------------------------- IP blocklist
+def is_ip_blocked(con, ip, now):
+    row = con.execute("SELECT until FROM blocked_ips WHERE ip=?", (ip,)).fetchone()
+    if not row:
+        return False
+    if row["until"] and row["until"] <= now:      # a timed block that has run out
+        con.execute("DELETE FROM blocked_ips WHERE ip=?", (ip,))
+        return False
+    return True
+
+
+def block_ip(con, ip, now, hours):
+    until = 0 if hours <= 0 else int(now + hours * 3600)
+    con.execute("INSERT OR REPLACE INTO blocked_ips(ip, blocked_at, until) VALUES (?,?,?)",
+                (ip, int(now), until))
+
+
+def unblock_ip(con, ip):
+    return con.execute("DELETE FROM blocked_ips WHERE ip=?", (ip,)).rowcount > 0
+
+
+def unblock_all(con):
+    return con.execute("DELETE FROM blocked_ips").rowcount
+
+
+def list_blocked(con):
+    return con.execute("SELECT ip, blocked_at, until FROM blocked_ips ORDER BY blocked_at").fetchall()
+
+
+# ------------------------------------------------------------ notifications
+MAX_PUSH_TOKENS_PER_USER = 5
+
+
+def save_push_token(con, user_id, token, now):
+    """Remember a phone's push token for this user. A token moves to whoever registered it last
+    (one phone, signed in as someone else). Each user keeps their 5 newest tokens."""
+    con.execute("INSERT OR REPLACE INTO push_tokens(token, user_id, updated_at) VALUES (?,?,?)",
+                (token, user_id, now))
+    con.execute(
+        "DELETE FROM push_tokens WHERE user_id=? AND token NOT IN "
+        "(SELECT token FROM push_tokens WHERE user_id=? ORDER BY updated_at DESC, rowid DESC LIMIT ?)",
+        (user_id, user_id, MAX_PUSH_TOKENS_PER_USER))
+
+
+def remove_push_token(con, token, user_id=None):
+    if user_id is None:
+        return con.execute("DELETE FROM push_tokens WHERE token=?", (token,)).rowcount
+    return con.execute("DELETE FROM push_tokens WHERE token=? AND user_id=?",
+                       (token, user_id)).rowcount
+
+
+def set_notify(con, user_id, device_id, enabled):
+    con.execute("INSERT OR REPLACE INTO notify_prefs(user_id, device_id, enabled) VALUES (?,?,?)",
+                (user_id, device_id, 1 if enabled else 0))
+
+
+def notify_enabled(con, user_id, device_id):
+    """Notifications are ON unless the user switched them off for that system."""
+    row = con.execute("SELECT enabled FROM notify_prefs WHERE user_id=? AND device_id=?",
+                      (user_id, device_id)).fetchone()
+    return True if row is None else bool(row["enabled"])
+
+
+def notification_recipients(con, device_id):
+    """Push tokens of every user who can see this system and has not switched it off.
+    Admins see every system; other users need access. Each user decides only for themselves."""
+    return con.execute(
+        "SELECT t.token AS token, t.user_id AS user_id "
+        "FROM push_tokens t JOIN users u ON u.id = t.user_id "
+        "WHERE (u.is_admin = 1 OR EXISTS (SELECT 1 FROM device_access a "
+        "                                 WHERE a.user_id = u.id AND a.device_id = ?)) "
+        "AND NOT EXISTS (SELECT 1 FROM notify_prefs p "
+        "                WHERE p.user_id = u.id AND p.device_id = ? AND p.enabled = 0) "
+        "ORDER BY t.user_id, t.token", (device_id, device_id)).fetchall()
+
+
+# -------------------------------------------------------------- audit trail
+# Rows are never tied to users or systems by a foreign key: the record of what happened
+# stays even after a system or a user is deleted. Old rows are removed by audit_purge().
+
+def audit_add(con, now, actor, action, device_id=None, device_name=None,
+              command_id=None, detail=None, result=None):
+    if device_id and device_name is None:
+        row = con.execute("SELECT name FROM devices WHERE id=?", (device_id,)).fetchone()
+        device_name = row["name"] if row else None
+    cur = con.execute(
+        "INSERT INTO audit(ts, actor, action, device_id, device_name, command_id, detail, result) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (int(now), str(actor)[:64], action, device_id, device_name, command_id,
+         json.dumps(detail or {}, separators=(",", ":"), default=str)[:2000], result))
+    return cur.lastrowid
+
+
+def audit_set_result(con, command_id, result, extra=None):
+    row = con.execute("SELECT id, detail FROM audit WHERE command_id=? ORDER BY id DESC LIMIT 1",
+                      (command_id,)).fetchone()
+    if not row:
+        return False
+    detail = json.loads(row["detail"] or "{}")
+    detail.update(extra or {})
+    con.execute("UPDATE audit SET result=?, detail=? WHERE id=?",
+                (result, json.dumps(detail, separators=(",", ":"), default=str)[:2000], row["id"]))
+    return True
+
+
+def audit_list(con, limit=100, before_id=None, device_id=None):
+    sql, args = "SELECT * FROM audit WHERE 1=1", []
+    if before_id:
+        sql += " AND id < ?"
+        args.append(before_id)
+    if device_id:
+        sql += " AND device_id = ?"
+        args.append(device_id)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(max(1, min(int(limit), 500)))
+    out = []
+    for r in con.execute(sql, args):
+        d = dict(r)
+        try:
+            d["detail"] = json.loads(d["detail"] or "{}")
+        except ValueError:
+            d["detail"] = {}
+        out.append(d)
+    return out
+
+
+def audit_purge(con, older_than_ts):
+    return con.execute("DELETE FROM audit WHERE ts < ?", (int(older_than_ts),)).rowcount

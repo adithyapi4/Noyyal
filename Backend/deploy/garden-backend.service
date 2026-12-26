@@ -1,0 +1,20 @@
+[Unit]
+Description=Noyyal garden watering backend
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+User=garden
+Group=garden
+WorkingDirectory=/opt/garden-backend
+EnvironmentFile=/etc/garden/backend.env
+ExecStart=/opt/garden-backend/venv/bin/uvicorn app:app --host 127.0.0.1 --port 8765 --workers 1 \
+  --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header --timeout-keep-alive 5
+Restart=always
+RestartSec=3
+PrivateTmp=true
+# Do NOT add NoNewPrivileges=yes or ProtectSystem=strict: the backend calls
+# sudo for the broker helper, which needs to edit /etc/mosquitto/passwd.
+
+[Install]
+WantedBy=multi-user.target

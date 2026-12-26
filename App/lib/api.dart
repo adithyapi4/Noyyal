@@ -1,0 +1,268 @@
+// Talks to the garden backend. One instance (Api.instance) is used everywhere.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:http/http.dart' as http;
+
+import 'models.dart';
+
+class ApiException implements Exception {
+  ApiException(this.status, this.message);
+
+  /// HTTP status, or 0 when the server could not be reached at all.
+  final int status;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class Api {
+  Api._();
+  static final Api instance = Api._();
+
+  final _storage = const FlutterSecureStorage();
+  final _client = http.Client();
+
+  /// The app shows the login screen when this is false.
+  final ValueNotifier<bool> signedIn = ValueNotifier(false);
+
+  String? baseUrl;
+  Me? me;
+  String? _access;
+  String? _refresh;
+  Future<bool>? _refreshing;
+
+  // ------------------------------------------------------------ session
+  Future<void> load() async {
+    baseUrl = await _storage.read(key: 'baseUrl');
+    _refresh = await _storage.read(key: 'refresh');
+    signedIn.value = baseUrl != null && _refresh != null;
+  }
+
+  Future<void> login(String url, String username, String password) async {
+    baseUrl = url;
+    final data = await _send('POST', '/api/login',
+        body: {'username': username, 'password': password}, auth: false);
+    await _storeTokens(data as Map<String, dynamic>);
+    await _storage.write(key: 'baseUrl', value: url);
+    await loadMe();
+    signedIn.value = true;
+  }
+
+  Future<void> logout() async {
+    final token = _refresh;
+    if (token != null && baseUrl != null) {
+      try {
+        await _send('POST', '/api/logout', body: {'refresh_token': token}, auth: false);
+      } catch (_) {
+        // signing out locally is enough if the server is unreachable
+      }
+    }
+    await _clearSession();
+  }
+
+  Future<void> _clearSession() async {
+    _access = null;
+    _refresh = null;
+    me = null;
+    await _storage.delete(key: 'refresh');
+    signedIn.value = false;
+  }
+
+  Future<void> _storeTokens(Map<String, dynamic> data) async {
+    _access = data['access_token'] as String;
+    _refresh = data['refresh_token'] as String;
+    await _storage.write(key: 'refresh', value: _refresh);
+  }
+
+  /// Refresh tokens are single-use, so concurrent callers must share one refresh.
+  Future<bool> _refreshTokens() {
+    return _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
+  }
+
+  Future<bool> _doRefresh() async {
+    final token = _refresh;
+    if (token == null) return false;
+    try {
+      final data = await _send('POST', '/api/refresh',
+          body: {'refresh_token': token}, auth: false);
+      await _storeTokens(data as Map<String, dynamic>);
+      return true;
+    } on ApiException catch (e) {
+      if (e.status == 401) {
+        await _clearSession(); // refresh token expired or revoked: sign in again
+        return false;
+      }
+      rethrow; // network problem: keep the session and let the caller report it
+    }
+  }
+
+  // ------------------------------------------------------------ requests
+  Future<dynamic> _send(String method, String path, {Object? body, bool auth = true}) async {
+    if (auth && _access == null) {
+      if (!await _refreshTokens()) throw ApiException(401, 'Please sign in again');
+    }
+    var res = await _once(method, path, body, auth);
+    if (res.statusCode == 401 && auth) {
+      if (!await _refreshTokens()) throw ApiException(401, 'Please sign in again');
+      res = await _once(method, path, body, auth);
+    }
+    return _decode(res);
+  }
+
+  Future<http.Response> _once(String method, String path, Object? body, bool auth) async {
+    try {
+      final req = http.Request(method, Uri.parse('$baseUrl$path'));
+      req.headers['content-type'] = 'application/json';
+      if (auth && _access != null) req.headers['authorization'] = 'Bearer $_access';
+      if (body != null) req.body = jsonEncode(body);
+      final streamed = await _client.send(req).timeout(const Duration(seconds: 15));
+      return await http.Response.fromStream(streamed);
+    } on TimeoutException {
+      throw ApiException(0, 'The server did not answer. Check your connection.');
+    } on HandshakeException {
+      throw ApiException(0, 'Secure connection failed. Check the server address.');
+    } on SocketException {
+      throw ApiException(0, 'Cannot reach the server. Check the address and your connection.');
+    } on http.ClientException {
+      throw ApiException(0, 'Cannot reach the server. Check the address and your connection.');
+    } on FormatException {
+      throw ApiException(0, 'The server address is not valid.');
+    }
+  }
+
+  dynamic _decode(http.Response res) {
+    dynamic json;
+    if (res.bodyBytes.isNotEmpty) {
+      try {
+        json = jsonDecode(utf8.decode(res.bodyBytes));
+      } catch (_) {
+        json = null;
+      }
+    }
+    if (res.statusCode >= 200 && res.statusCode < 300) return json;
+    throw ApiException(res.statusCode, _errorText(json, res.statusCode));
+  }
+
+  String _errorText(dynamic json, int status) {
+    if (json is Map) {
+      final detail = json['detail'];
+      if (detail is String) return detail;
+      if (detail is List && detail.isNotEmpty) {
+        final first = detail.first;
+        if (first is Map && first['msg'] is String) return first['msg'] as String;
+      }
+    }
+    return 'Something went wrong (error $status)';
+  }
+
+  // ------------------------------------------------------------ endpoints
+  Future<void> loadMe() async {
+    me = Me.fromJson(await _send('GET', '/api/me') as Map<String, dynamic>);
+  }
+
+  Future<List<Device>> devices() async {
+    final list = await _send('GET', '/api/devices') as List;
+    return list.map((e) => Device.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Device> device(String id) async {
+    return Device.fromJson(await _send('GET', '/api/devices/$id') as Map<String, dynamic>);
+  }
+
+  Future<void> valveOn(String id, int seconds) async {
+    await _send('POST', '/api/devices/$id/valve',
+        body: {'action': 'on', 'duration_sec': seconds});
+  }
+
+  Future<void> valveOff(String id) async {
+    await _send('POST', '/api/devices/$id/valve', body: {'action': 'off'});
+  }
+
+  // ------------------------------------------------------------ notifications
+  Future<void> registerPushToken(String token) async {
+    await _send('POST', '/api/push-token', body: {'token': token});
+  }
+
+  Future<void> unregisterPushToken(String token) async {
+    await _send('POST', '/api/push-token/unregister', body: {'token': token});
+  }
+
+  /// Only ever changes the signed-in user's own setting.
+  Future<Device> setNotifications(String id, bool enabled) async {
+    final data = await _send('PUT', '/api/devices/$id/notifications', body: {'enabled': enabled});
+    return Device.fromJson(data as Map<String, dynamic>);
+  }
+
+  // ------------------------------------------------------------ admin
+  Future<NewDevice> createDevice(String name) async {
+    final data = await _send('POST', '/api/devices', body: {'name': name}) as Map<String, dynamic>;
+    return NewDevice(
+      Device.fromJson(data),
+      Credentials.fromJson(data['credentials'] as Map<String, dynamic>),
+    );
+  }
+
+  Future<Credentials> rotateDevicePassword(String id) async {
+    final data = await _send('POST', '/api/devices/$id/rotate-password');
+    return Credentials.fromJson(data as Map<String, dynamic>);
+  }
+
+  Future<void> deleteDevice(String id) async {
+    await _send('DELETE', '/api/devices/$id');
+  }
+
+  /// Newest first. Pass the id of the last item you have to get the next, older page.
+  Future<List<ActivityItem>> activity({int? before}) async {
+    final q = before == null ? '' : '&before=$before';
+    final list = await _send('GET', '/api/audit?limit=50$q') as List;
+    return list.map((e) => ActivityItem.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<AppUser>> users() async {
+    final list = await _send('GET', '/api/users') as List;
+    return list.map((e) => AppUser.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<AppUser> createUser(String username, String password) async {
+    final data = await _send('POST', '/api/users',
+        body: {'username': username, 'password': password});
+    return AppUser.fromJson(data as Map<String, dynamic>);
+  }
+
+  Future<void> deleteUser(int id) async {
+    await _send('DELETE', '/api/users/$id');
+  }
+
+  Future<void> setUserDevices(int id, List<String> deviceIds) async {
+    await _send('PUT', '/api/users/$id/devices', body: {'device_ids': deviceIds});
+  }
+
+  Future<void> resetUserPassword(int id, String newPassword) async {
+    await _send('PUT', '/api/users/$id/password', body: {'new_password': newPassword});
+  }
+
+  /// Changing your own password signs out your other devices; this one gets fresh tokens.
+  Future<void> changePassword(String oldPassword, String newPassword) async {
+    final data = await _send('POST', '/api/me/password',
+        body: {'old_password': oldPassword, 'new_password': newPassword});
+    await _storeTokens(data as Map<String, dynamic>);
+  }
+
+  /// Send only what changes. Name and maxRunSec are admin-only on the server.
+  Future<Device> saveConfig(String id,
+      {String? name, int? maxRunSec, bool? catchUp, List<Schedule>? schedules}) async {
+    final body = <String, dynamic>{
+      if (name != null) 'name': name,
+      if (maxRunSec != null) 'max_run_sec': maxRunSec,
+      if (catchUp != null) 'catch_up': catchUp,
+      if (schedules != null) 'schedules': schedules.map((s) => s.toJson()).toList(),
+    };
+    final data = await _send('PUT', '/api/devices/$id/config', body: body);
+    return Device.fromJson(data as Map<String, dynamic>);
+  }
+}

@@ -1,0 +1,155 @@
+# 1. Initial deployment (server side)
+
+Target: a Debian server on your home LAN with Tailscale installed and signed in. Commands use `sudo`.
+It takes about 30 minutes. Do the steps in order. **Replace anything in `<angle brackets>`.**
+
+What you end up with: Mosquitto (the broker) and the Noyyal backend running as services, the API
+published on the internet through Tailscale Funnel, and one admin account.
+
+## 0. Before you start
+
+* The server has a fixed LAN address (set a DHCP reservation in your router). Controllers connect to it. Write it down: `<SERVER-LAN-IP>`.
+* These ports are free: `8765` (backend, local only), `1883` (broker, local only), `8883` (broker, LAN).
+  Check with `sudo ss -ltnp | grep -E ':(8765|1883|8883)\b'`, which should print nothing.
+* Tailscale works: `tailscale status`.
+* Copy the `Noyyal/Backend` folder to the server (for example `scp -r Backend you@server:~/`). The commands below assume you are inside that folder.
+
+## 1. Install packages
+
+```bash
+sudo apt update
+sudo apt install -y mosquitto mosquitto-clients python3-venv python3-pip openssl sqlite3 sudo
+```
+
+## 2. Create the service user and install the backend
+
+```bash
+sudo useradd --system --home /var/lib/garden --create-home --shell /usr/sbin/nologin garden
+sudo mkdir -p /opt/garden-backend /etc/garden
+sudo cp -r ./* /opt/garden-backend/
+sudo python3 -m venv /opt/garden-backend/venv
+sudo /opt/garden-backend/venv/bin/pip install -r /opt/garden-backend/requirements.txt
+sudo chown -R root:root /opt/garden-backend
+```
+
+The last line stops the service from being able to change its own code.
+
+Run the unit tests. They should end with `OK`:
+
+```bash
+cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+```
+
+Install the helper commands:
+
+```bash
+sudo install -m 755 deploy/noyyal-admin       /usr/local/bin/noyyal-admin
+sudo install -m 755 deploy/garden-make-cert   /usr/local/sbin/garden-make-cert
+sudo install -m 755 deploy/garden-broker-user /usr/local/sbin/garden-broker-user
+```
+
+## 3. Broker: encryption key, users, permissions
+
+**3a. Create the broker's TLS key.** It prints the file the firmware needs (`server_key.h`):
+
+```bash
+sudo garden-make-cert
+```
+
+Save the text between the two dashed lines as `Firmware/garden_valve/server_key.h` on your PC, replacing the file
+there. What this key is and how to keep it safe: `docs/07-Keys-and-Secrets.md`.
+
+**3b. Broker configuration and permissions:**
+
+```bash
+sudo cp deploy/mosquitto-garden.conf /etc/mosquitto/conf.d/garden.conf
+sudo cp deploy/mosquitto-acl         /etc/mosquitto/acl
+```
+
+**3c. The backend's own broker login.** Make a long random password, note it (you need it in step 4), then create the login:
+
+```bash
+openssl rand -hex 24                                    # copy the output: this is <BACKEND-MQTT-PASSWORD>
+sudo mosquitto_passwd -c /etc/mosquitto/passwd backend  # paste that password twice
+sudo chown mosquitto:mosquitto /etc/mosquitto/passwd /etc/mosquitto/acl
+sudo chmod 640 /etc/mosquitto/passwd /etc/mosquitto/acl
+sudo systemctl restart mosquitto
+sudo systemctl status mosquitto --no-pager | head -5
+sudo ss -ltnp | grep mosquitto                          # expect 127.0.0.1:1883 and *:8883
+```
+
+Each controller gets its own login later, automatically, when you add a system in the app.
+
+**3d. Let the backend add and remove controller logins, and nothing else:**
+
+```bash
+echo 'garden ALL=(root) NOPASSWD: /usr/local/sbin/garden-broker-user *' | sudo tee /etc/sudoers.d/garden-backend
+sudo chmod 440 /etc/sudoers.d/garden-backend && sudo visudo -c
+```
+
+## 4. Secrets file
+
+Run these two commands, with your backend password in place of `<BACKEND-MQTT-PASSWORD>`:
+
+```bash
+printf 'GARDEN_JWT_SECRET=%s\nGARDEN_MQTT_PASS=%s\n' "$(openssl rand -hex 32)" '<BACKEND-MQTT-PASSWORD>' | sudo tee /etc/garden/backend.env >/dev/null
+sudo chown root:garden /etc/garden/backend.env && sudo chmod 640 /etc/garden/backend.env
+```
+
+Optional lines you can add now or later with `sudo nano /etc/garden/backend.env` (one `NAME=value` per line, no quotes needed):
+
+| Line | Meaning |
+|---|---|
+| `GARDEN_OTA_PASSWORD=...` | Needed for network firmware updates (docs/05) |
+| `GARDEN_FCM_CREDENTIALS=/etc/garden/fcm-service-account.json` | Turns on watering notifications (docs/02 and docs/07) |
+| `GARDEN_IP_BLOCK_HOURS=0` | `0` keeps an address blocked until you unblock it; or give a number of hours |
+| `GARDEN_IP_FAIL_MAX=5` | Wrong passwords from one address before it is blocked |
+| `GARDEN_AUDIT_DAYS=400` | How long the activity log is kept |
+| `GARDEN_DEBUG_DOCS=1` | Leave this unset. It would publish interactive API pages |
+
+## 5. Start the backend and create the admin
+
+```bash
+sudo cp deploy/garden-backend.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now garden-backend
+sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.0"}
+
+noyyal-admin create-user <your-name> --admin            # asks for a password (at least 10 characters)
+```
+
+`"mqtt":false` means the backend cannot reach the broker. Check `GARDEN_MQTT_PASS` and `sudo journalctl -u mosquitto -n 30`.
+
+## 6. Publish to the internet (Tailscale Funnel)
+
+Funnel only accepts ports 443, 8443 and 10000. If something else (for example FreePBX) uses 443 and 8443, use 10000.
+
+```bash
+tailscale serve status ; tailscale funnel status          # see what is already published
+sudo tailscale funnel --bg --https=10000 http://127.0.0.1:8765
+tailscale funnel status                                   # shows https://<server>.<tailnet>.ts.net:10000 (Funnel on)
+```
+
+If it complains, open the Tailscale admin console, enable **HTTPS Certificates** (DNS page), and allow the
+`funnel` attribute for this machine (the command prints a link). The public name can take a few minutes to work.
+
+Test **from a phone on mobile data** (Wi-Fi off):
+
+* `https://<server>.<tailnet>.ts.net:10000/api/health` shows `"ok":true`.
+* `https://<server>.<tailnet>.ts.net:10000/api/ip` shows your phone's address and `"ip_rules_active":true`.
+  If it shows `"ip":null`, blocking by address cannot work (the per-account lockout still does). See docs/03, "IP blocking".
+
+To stop publishing: `sudo tailscale funnel --https=10000 off`.
+
+## 7. First system and first controller
+
+1. Install the app (docs/02) and sign in with the admin account. Server field: `https://<server>.<tailnet>.ts.net:10000`.
+2. Admin screen, Systems tab, add a system. The app shows a **System ID and password once**. Copy them.
+3. Flash the controller, then enter those two values and the server's LAN IP on its setup page (docs/06).
+4. The system shows **Online** in the app within a few seconds.
+
+## 8. After the first successful run
+
+* Make a backup (docs/03, "Backups") and store a safe copy of `/etc/mosquitto/certs/garden.key` (docs/07).
+* Run the checklist in docs/08.

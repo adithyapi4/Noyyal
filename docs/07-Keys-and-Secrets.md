@@ -1,0 +1,133 @@
+# 7. Key generation and secrets
+
+Everything secret in Noyyal, in one place: what it is, how to create it, where it lives, what happens if you change or lose it.
+
+## Summary
+
+| Secret | Secret? | Created by | Lives in | If lost | Back up? |
+|---|---|---|---|---|---|
+| Backend sign-in key `GARDEN_JWT_SECRET` | Yes | `openssl rand -hex 32` | `/etc/garden/backend.env` | Make a new one; people re-sign-in | With the server backup |
+| Backend broker password | Yes | `openssl rand -hex 24` | `/etc/mosquitto/passwd` (hashed) and `backend.env` | Set a new one in both | With the server backup |
+| Each controller's password | Yes | The backend, when you add a system | The controller's flash and the broker's `passwd` (hashed) | Rotate in the app, re-enter on the controller | No (rotate instead) |
+| User passwords | Yes | The admin / the user | Database (scrypt hash) | Reset them (admin or `noyyal-admin set-password`) | With the database |
+| **Broker TLS key** `garden.key` | **Yes** | `sudo garden-make-cert` | `/etc/mosquitto/certs/garden.key` | **New key and re-flash every controller** | **Yes** |
+| Broker public key `server_key.h` | No | Printed by `garden-make-cert` | Firmware folder, inside every controller | Print again from the server | Keep with the firmware |
+| OTA password | Yes | `openssl rand -hex 16` | Firmware (`OTA_PASSWORD`) and `backend.env` | Flash over USB with a new one | Keep in your notes |
+| Firebase service-account key | **Yes** | Firebase console | `/etc/garden/fcm-service-account.json` | Generate a new one | See "Firebase" below |
+| Firebase app values (4) | No | `google-services.json` | `App/lib/firebase_config.dart` | Re-read from the Firebase console | With the app code |
+| Android signing keystore `.jks` + passwords | **Yes** | `keytool` (docs/02) | Your PC | You can no longer update the installed app | **Yes, two places** |
+
+## 1. Backend sign-in key
+
+```bash
+openssl rand -hex 32          # put in /etc/garden/backend.env as GARDEN_JWT_SECRET=...
+```
+
+It signs the short-lived (30 minute) access tokens. Changing it makes every current access token invalid; the app quietly gets
+a new one with its refresh token, so people usually notice nothing. **To sign everyone out for real**, also clear the stored refresh tokens:
+
+```bash
+sudo -u garden sqlite3 /var/lib/garden/garden.db "DELETE FROM refresh_tokens;"
+sudo systemctl restart garden-backend
+```
+
+Do both if you think a phone was lost or a token was leaked.
+
+## 2. The backend's broker password
+
+```bash
+NEW=$(openssl rand -hex 24); echo "$NEW"                       # note it
+sudo mosquitto_passwd -b /etc/mosquitto/passwd backend "$NEW"
+sudo sed -i "s/^GARDEN_MQTT_PASS=.*/GARDEN_MQTT_PASS=$NEW/" /etc/garden/backend.env
+sudo systemctl restart mosquitto garden-backend
+```
+
+## 3. Controller (system) passwords
+
+Created automatically (16 characters, no look-alike letters) when an admin adds a system; the broker keeps only a hash.
+To change: Admin, Systems, the system's menu (three dots), **New controller password** (the old one stops working at once), then enter the new one on
+the controller's setup page (docs/06 step 6). Do this after losing a controller or if you suspect a leak. A controller's flash
+holds its password and your Wi-Fi password in plain form (the ESP8266 cannot encrypt flash), so treat physical access as access.
+
+## 4. The broker's TLS key (most important to keep)
+
+This is what lets a controller know it is talking to *your* broker and not to someone on the Wi-Fi pretending to be it.
+It is an elliptic-curve key (P-256). The controllers trust the **key itself** (pinning), not a certificate authority, so the
+certificate's date does not matter and nothing expires.
+
+**Generate** (once, on the server):
+
+```bash
+sudo garden-make-cert                # creates /etc/mosquitto/certs/garden.key and garden.crt, prints server_key.h
+```
+
+The same by hand, if you ever want to see what the script does:
+
+```bash
+sudo openssl ecparam -name prime256v1 -genkey -noout -out /etc/mosquitto/certs/garden.key
+sudo openssl req -new -x509 -key /etc/mosquitto/certs/garden.key -sha256 -days 3650 \
+     -subj "/CN=garden-broker" -addext "subjectAltName=DNS:garden-broker" -out /etc/mosquitto/certs/garden.crt
+sudo openssl ec -in /etc/mosquitto/certs/garden.key -pubout       # this PEM block is what goes into server_key.h
+sudo chown root:mosquitto /etc/mosquitto/certs/garden.* && sudo chmod 640 /etc/mosquitto/certs/garden.key
+```
+
+* **`garden.key`** (private) never leaves the server. Back it up (an encrypted copy off the server).
+* **`server_key.h`** (public) goes into every controller's firmware. It is safe to keep in the project and in your notes.
+* **Re-print** it any time: `sudo garden-make-cert` (it never changes an existing key).
+* **Check** that a controller's file matches the server: `sudo openssl ec -in /etc/mosquitto/certs/garden.key -pubout` must show
+  the same lines as `server_key.h`.
+* **Replace** (`sudo garden-make-cert --renew`) only if the private key may have leaked. Afterwards every controller must be re-flashed with
+  the new `server_key.h` (docs/06, or OTA with `--ip`, docs/05), and `sudo systemctl restart mosquitto`.
+  Until a controller is re-flashed it cannot connect.
+
+## 5. OTA password
+
+```bash
+openssl rand -hex 16
+```
+
+Put the same value in `OTA_PASSWORD` in the firmware and `GARDEN_OTA_PASSWORD` in `/etc/garden/backend.env`. All controllers share it.
+To change it, flash each controller over USB with the new value (OTA still works with the old one until then), then update `backend.env`.
+
+## 6. Firebase (notifications): which JSON files to keep
+
+Firebase gives you two different JSON files. They are very different:
+
+**a) `google-services.json`** (the app's Firebase settings). **Not a secret.** The same values are inside every app that uses
+Firebase. You only copy four values from it into `App/lib/firebase_config.dart`, and you can download it again at any time
+(Firebase console, Project settings, Your apps). **Yes, keep a copy** with your project notes, but it is not critical and it
+does not go in the Flutter project folder.
+
+**b) The service-account key** (`<project>-firebase-adminsdk-....json`). **A real secret**: anyone holding it can send notifications
+as your project. It is shown to you only once when you generate it; if you lose it you cannot download it again, you generate a **new** one.
+So:
+
+* The working copy is on the server: `/etc/garden/fcm-service-account.json`, owner `root`, group `garden`, mode `640`.
+* **Delete the copy in your PC's Downloads folder** after copying it to the server (on the server: `shred -u <file>` for the temporary copy).
+* A backup is optional, because a new key is always available. If you want one, keep it **encrypted** (password manager attachment or
+  an encrypted archive), and never in the project folder, in chat or e-mail, or on a shared drive.
+* **If it leaks or a copy is lost where others could find it:** Google Cloud console, IAM and Admin, Service accounts, open the
+  `firebase-adminsdk` account, Keys: **delete that key**. Then generate a new one in Firebase (Project settings, Service accounts,
+  Generate new private key), install it as above and `sudo systemctl restart garden-backend`.
+
+Install on the server (replace the file name):
+
+```bash
+sudo install -m 640 -o root -g garden ~/<downloaded-key>.json /etc/garden/fcm-service-account.json
+echo 'GARDEN_FCM_CREDENTIALS=/etc/garden/fcm-service-account.json' | sudo tee -a /etc/garden/backend.env
+sudo systemctl restart garden-backend
+sudo journalctl -u garden-backend -n 5 --no-pager      # "Push notifications are on"
+shred -u ~/<downloaded-key>.json
+```
+
+## 7. Android signing key (keystore)
+
+Created once with `keytool` (docs/02, step 6). The `.jks` file and its two passwords (in `android/key.properties`) must be kept
+**forever**: Android refuses to update an installed app that was signed with a different key. Keep it in two places (for example
+a password manager plus an encrypted USB stick). It is not needed on the server.
+
+## 8. What never to share or commit
+
+`backend.env`, `fcm-service-account.json`, `garden.key`, the `.jks` file, `key.properties`, any password, any database backup
+(it contains password hashes and the activity log). If you put the project in git, add these to `.gitignore`:
+`key.properties`, `*.jks`, `*.env`, `*service-account*.json`, `garden.key`.

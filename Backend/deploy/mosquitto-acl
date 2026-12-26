@@ -1,0 +1,12 @@
+# /etc/mosquitto/acl
+# the backend can see and send everything
+user backend
+topic readwrite #
+
+# a controller (its username is its system id) gets the least it needs, and only on its own topics:
+# it reports state, presence and command answers, and it can only READ commands and settings.
+pattern write garden/%u/state
+pattern write garden/%u/online
+pattern write garden/%u/ack
+pattern read  garden/%u/cmd
+pattern read  garden/%u/config

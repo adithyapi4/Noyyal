@@ -1,0 +1,480 @@
+"""Pure logic for the garden backend.
+
+No framework or network imports in this file, so everything here can be
+unit-tested with just the standard library (see test_logic.py).
+"""
+import base64
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import threading
+import time
+
+# ---- limits (keep MIN_MAX_RUN_SEC / HARD_CEILING_SEC in sync with the firmware) ----
+MIN_MAX_RUN_SEC = 10
+HARD_CEILING_SEC = 4 * 3600
+DEFAULT_MAX_RUN_SEC = 900        # default "maximum water time" for a new system
+DEFAULT_TZ_MIN = 330             # UTC+5:30
+MAX_SCHEDULES = 3
+MIN_PASSWORD_LEN = 10
+
+ACK_TIMEOUT_SEC = 20             # no acknowledgement after this long = "no answer"
+CMD_TTL_SEC = 30                 # a command must reach the controller within this time
+COMMAND_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+
+DEVICE_ID_RE = re.compile(r"^g[0-9a-f]{8}$")
+USERNAME_RE = re.compile(r"^[a-z0-9._-]{3,32}$")
+_PW_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"   # no look-alike characters (easy to type)
+
+
+# ---------------------------------------------------------------- passwords
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
+
+
+def _unb64(text: str) -> bytes:
+    return base64.b64decode(text)
+
+
+def hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    dk = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R,
+                        p=_SCRYPT_P, dklen=32)
+    return "scrypt$%d$%d$%d$%s$%s" % (_SCRYPT_N, _SCRYPT_R, _SCRYPT_P, _b64(salt), _b64(dk))
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        scheme, n, r, p, salt, dk = stored.split("$")
+        if scheme != "scrypt":
+            return False
+        # a tampered database must not be able to make a login use huge amounts of CPU/memory
+        if not (2 ** 10 <= int(n) <= 2 ** 17 and int(n) & (int(n) - 1) == 0
+                and 1 <= int(r) <= 16 and 1 <= int(p) <= 16):
+            return False
+        expected = _unb64(dk)
+        got = hashlib.scrypt(password.encode(), salt=_unb64(salt), n=int(n), r=int(r),
+                             p=int(p), dklen=len(expected))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(got, expected)
+
+
+# Verified against when the username does not exist, so a wrong username and a
+# wrong password take the same time.
+DUMMY_HASH = hash_password(secrets.token_hex(8))
+
+
+# ------------------------------------------------------------ device identity
+def new_device_id() -> str:
+    return "g" + secrets.token_hex(4)
+
+
+def new_device_password() -> str:
+    return "".join(secrets.choice(_PW_ALPHABET) for _ in range(16))
+
+
+def parse_device_topic(topic: str):
+    """'garden/g1234abcd/state' -> ('g1234abcd', 'state'); anything else -> None."""
+    parts = topic.split("/")
+    if (len(parts) == 3 and parts[0] == "garden" and DEVICE_ID_RE.match(parts[1])
+            and parts[2] in ("state", "online", "ack")):
+        return parts[1], parts[2]
+    return None
+
+
+# ------------------------------------------------------------------- config
+def _int(value, name, lo, hi):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be a whole number")
+    if not lo <= value <= hi:
+        raise ValueError(f"{name} must be between {lo} and {hi}")
+    return value
+
+
+def validate_config(max_run_sec, tz_min, schedules):
+    """Validate a full device config. Returns cleaned values or raises ValueError
+    with a message that is safe to show to the user."""
+    max_run = _int(max_run_sec, "Maximum water time (s)", MIN_MAX_RUN_SEC, HARD_CEILING_SEC)
+    tz = _int(tz_min, "Timezone offset (min)", -720, 840)
+    if not isinstance(schedules, list) or len(schedules) > MAX_SCHEDULES:
+        raise ValueError(f"At most {MAX_SCHEDULES} schedules are allowed")
+
+    clean = []
+    for i, s in enumerate(schedules, 1):
+        label = f"Schedule {i}"
+        if not isinstance(s, dict):
+            raise ValueError(f"{label} is malformed")
+        en = s.get("en")
+        if not isinstance(en, bool):
+            raise ValueError(f"{label}: 'en' must be true or false")
+        days = _int(s.get("days"), f"{label} days", 0, 127)
+        hour = _int(s.get("h"), f"{label} hour", 0, 23)
+        minute = _int(s.get("m"), f"{label} minute", 0, 59)
+        dur = _int(s.get("dur"), f"{label} duration (s)", 1, HARD_CEILING_SEC)
+        if en and days == 0:
+            raise ValueError(f"{label}: pick at least one day")
+        if dur > max_run:
+            raise ValueError(f"{label}: duration {dur} s is more than the "
+                             f"maximum water time ({max_run} s)")
+        clean.append({"en": en, "days": days, "h": hour, "m": minute, "dur": dur})
+    return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean}
+
+
+def device_config_payload(ver, max_run_sec, tz_min, schedules, catch_up=False):
+    """The retained message a controller reads from garden/<id>/config."""
+    return {"ver": ver, "maxRunSec": max_run_sec, "tzMin": tz_min,
+            "catchUp": bool(catch_up), "schedules": schedules}
+
+
+# ------------------------------------------------------------------- status
+def build_status(state, online, reported_at, cfg_ver, now):
+    """Turn what the device last reported into what the app shows."""
+    out = {
+        "online": None if online is None else (online == "online"),
+        "valve": None,
+        "source": None,
+        "remaining_sec": 0,
+        "last": None,
+        "config_applied": None,
+        "rssi": None,
+        "fw": None,
+        "time_ok": None,
+        "reported_at": None,
+    }
+    if not state:
+        return out
+
+    valve = state.get("valve")
+    remaining = 0
+    if valve == "on":
+        age = max(0.0, now - reported_at) if reported_at else 0.0
+        remaining = max(0, int(round(state.get("remainingSec", 0) - age)))
+        if remaining == 0:
+            valve = "off"      # the device's own timer has closed it by now
+    out.update(
+        valve=valve,
+        source=state.get("src") if valve == "on" else None,
+        remaining_sec=remaining,
+        last=state.get("last"),
+        config_applied=(state.get("cfgVer") == cfg_ver),
+        rssi=state.get("rssi"),
+        fw=state.get("fw"),
+        time_ok=state.get("timeOk"),
+        reported_at=reported_at,
+    )
+    return out
+
+
+# ------------------------------------------------------------- status report
+def _num(v, lo, hi):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if v != v or v in (float("inf"), float("-inf")) or not lo <= v <= hi:
+        return None
+    return int(v)
+
+
+def _txt(v, max_len):
+    return v if isinstance(v, str) and len(v) <= max_len else None
+
+
+def sanitize_state(raw):
+    """Check a status report from a controller field by field. Returns a clean dict that
+    contains only known fields, or None if anything present is malformed (the whole message
+    is then discarded, so a bad report can never break the API later)."""
+    if not isinstance(raw, dict) or raw.get("valve") not in ("on", "off"):
+        return None
+    out = {"valve": raw["valve"]}
+    specs = {                                   # key: (kind, a, b)
+        "remainingSec": ("num", 0, HARD_CEILING_SEC),
+        "maxRunSec": ("num", 0, HARD_CEILING_SEC),
+        "cfgVer": ("num", 0, 2 ** 32),
+        "rssi": ("num", -150, 0),
+        "uptime": ("num", 0, 2 ** 40),
+        "ts": ("num", 0, 2 ** 40),
+        "src": ("txt", 24, None), "last": ("txt", 24, None),
+        "fw": ("txt", 16, None), "ip": ("txt", 45, None),
+    }
+    for key, (kind, a, b) in specs.items():
+        if key not in raw:
+            continue
+        v = _num(raw[key], a, b) if kind == "num" else _txt(raw[key], a)
+        if v is None:
+            return None
+        out[key] = v
+    if "timeOk" in raw:
+        if not isinstance(raw["timeOk"], bool):
+            return None
+        out["timeOk"] = raw["timeOk"]
+    return out
+
+
+# --------------------------------------------------------- command acknowledgement
+def new_command_id() -> str:
+    return secrets.token_hex(4)
+
+
+def sanitize_ack(raw):
+    """A controller's answer to a command: {"id","cmd","ok","reason"}. None if malformed."""
+    if not isinstance(raw, dict):
+        return None
+    cid, cmd, ok = raw.get("id"), raw.get("cmd"), raw.get("ok")
+    if not (isinstance(cid, str) and COMMAND_ID_RE.match(cid)) or cmd not in ("on", "off") \
+            or not isinstance(ok, bool):
+        return None
+    reason = raw.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 24:
+        return None
+    return {"id": cid, "cmd": cmd, "ok": ok, "reason": reason}
+
+
+REJECT_TEXT = {
+    "expired": "The command reached the controller too late, so it ignored it. Try again.",
+    "no_time": "The controller's clock is not set yet, so it refused to start. Try again in a minute.",
+    "already_on": "The controller says it is already watering.",
+    "bad": "The controller could not understand the command.",
+}
+
+
+def command_view(entry, now):
+    """What the app shows for the latest command. entry: id, action, sent_at, ok (None = no
+    answer yet), reason."""
+    if entry["ok"] is None:
+        if now - entry["sent_at"] > ACK_TIMEOUT_SEC:
+            status = "no_response"
+            msg = "No answer from the controller. The command may not have been carried out."
+        else:
+            status, msg = "sent", "Sent. Waiting for the controller to confirm…"
+    elif entry["ok"]:
+        status = "confirmed"
+        if entry["action"] == "on":
+            msg = "Confirmed by the controller: valve opened."
+        elif entry.get("reason") == "already_off":
+            msg = "Confirmed by the controller: valve was already closed."
+        else:
+            msg = "Confirmed by the controller: valve closed."
+    else:
+        status = "rejected"
+        msg = REJECT_TEXT.get(entry.get("reason"), "The controller refused the command.")
+    return {"id": entry["id"], "action": entry["action"], "status": status,
+            "message": msg, "at": entry["sent_at"]}
+
+
+# ------------------------------------------------------------------ audit text
+_SRC_TEXT = {"schedule": "by a schedule", "manual": "manually", "catchup": "to catch up a missed schedule"}
+
+
+def audit_line(row, now):
+    """One human-readable activity line for an audit row (a dict from db.audit_list)."""
+    a, d = row["action"], row.get("detail") or {}
+    who, name = row["actor"], row.get("device_name") or row.get("device_id") or "a system"
+    kind, text = "system", a.replace("_", " ")
+    if a == "valve_command":
+        kind = "control"
+        verb = "Start" if d.get("op") == "on" else "Stop"
+        dur = f" ({fmt_duration(d['duration'])})" if d.get("duration") else ""
+        res = row.get("result")
+        if res == "confirmed":
+            tail = "confirmed by the controller"
+        elif res is None:
+            tail = "no answer yet" if now - row["ts"] <= ACK_TIMEOUT_SEC else "no answer from the controller"
+        elif res == "not_sent":
+            tail = "could not be sent"
+        else:
+            tail = "refused by the controller (" + res.replace("_", " ") + ")"
+        text = f"{who} pressed {verb}{dur} on {name}: {tail}"
+    elif a == "watering_started":
+        kind = "control"
+        dur = f", up to {fmt_duration(d['duration'])}" if d.get("duration") else ""
+        text = f"{name} started watering {_SRC_TEXT.get(d.get('source'), '')}{dur}".replace("  ", " ")
+    elif a == "watering_stopped":
+        kind = "control"
+        ran = f" after {fmt_duration(d['ran'])}" if d.get("ran") else ""
+        text = f"{name} stopped watering ({_STOP_TEXT.get(d.get('reason'), 'stopped').lower()}){ran}"
+    elif a == "config_changed":
+        kind = "config"
+        text = f"{who} changed {name}: " + (", ".join(d.get("changed", [])) or "settings")
+    elif a in ("system_created", "system_deleted", "system_password_rotated"):
+        kind = "admin"
+        text = {"system_created": f"{who} added the system {name}",
+                "system_deleted": f"{who} deleted the system {name}",
+                "system_password_rotated": f"{who} reset the controller password of {name}"}[a]
+    elif a in ("user_created", "user_deleted", "user_password_reset", "user_access_changed",
+               "password_changed"):
+        kind = "admin"
+        target = d.get("user", "")
+        text = {"user_created": f"{who} created the user {target}",
+                "user_deleted": f"{who} deleted the user {target}",
+                "user_password_reset": f"{who} reset the password of {target}",
+                "user_access_changed": f"{who} changed which systems {target} can see",
+                "password_changed": f"{who} changed their own password"}[a]
+    elif a == "login":
+        kind, text = "security", f"{who} signed in"
+    elif a == "login_failed":
+        kind, text = "security", f"Failed sign-in for {who}" + (f" from {d['ip']}" if d.get("ip") else "")
+    elif a == "ip_blocked":
+        kind, text = "security", f"Address {d.get('ip', '?')} was blocked after too many failed sign-ins"
+    elif a == "firmware_changed":
+        kind, text = "system", f"{name} now runs firmware {d.get('to', '?')} (was {d.get('from', '?')})"
+    elif a == "firmware_flash":
+        kind = "system"
+        text = f"{who} flashed {name} with {d.get('file', 'firmware')}: " + (
+            "finished" if row.get("result") == "ok" else "failed")
+    return {"id": row["id"], "ts": row["ts"], "actor": who, "kind": kind, "text": text}
+
+
+# ----------------------------------------------------------- login throttle
+class LoginThrottle:
+    """After max_fails wrong passwords for a user, lock that user for lock_sec."""
+
+    def __init__(self, max_fails=5, window_sec=900, lock_sec=900):
+        self.max_fails, self.window_sec, self.lock_sec = max_fails, window_sec, lock_sec
+        self._d = {}   # key -> [fail_count, first_fail_time, locked_until]
+
+    def blocked(self, key, now=None):
+        now = time.time() if now is None else now
+        entry = self._d.get(key)
+        if not entry:
+            return 0
+        return max(0, int(entry[2] - now))
+
+    def fail(self, key, now=None):
+        now = time.time() if now is None else now
+        entry = self._d.get(key)
+        if not entry or now - entry[1] > self.window_sec:
+            entry = [0, now, 0]
+        entry[0] += 1
+        if entry[0] >= self.max_fails:
+            entry[2] = now + self.lock_sec
+            entry[0] = 0
+            entry[1] = now
+        self._d[key] = entry
+
+    def success(self, key):
+        self._d.pop(key, None)
+
+
+class FailCounter:
+    """Counts failures per key inside a rolling window. record() returns True when the
+    key reaches max_fails inside the window (and then forgets the key)."""
+
+    def __init__(self, max_fails=5, window_sec=86400, max_keys=10000):
+        self.max_fails, self.window_sec, self.max_keys = max_fails, window_sec, max_keys
+        self._d = {}   # key -> list of failure times
+
+    def record(self, key, now=None):
+        now = time.time() if now is None else now
+        recent = [t for t in self._d.get(key, []) if now - t < self.window_sec]
+        recent.append(now)
+        if len(recent) >= self.max_fails:
+            self._d.pop(key, None)
+            return True
+        self._d[key] = recent
+        if len(self._d) > self.max_keys:          # bound memory: forget the stalest keys
+            stale = sorted(self._d, key=lambda k: self._d[k][-1])
+            for k in stale[: len(self._d) - self.max_keys]:
+                del self._d[k]
+        return False
+
+
+# ------------------------------------------------------- watering start / stop
+class WateringTracker:
+    """Turns the stream of status reports into one "started" and one "stopped" event per run.
+
+    - The first report seen for a system after the backend starts is only remembered.
+    - If a controller goes offline mid-run, tick() reports the stop once its own timer must
+      have ended (the controller closes the valve by itself), and the real report that
+      arrives later does not produce a second event.
+    """
+    GRACE_SEC = 20
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._s = {}   # system id -> {"on": bool, "end": float | None, "since": float | None}
+
+    def update(self, dev, state, reported_at, now=None):
+        now = time.time() if now is None else now
+        on = state.get("valve") == "on"
+        left = state.get("remainingSec")
+        left = left if isinstance(left, (int, float)) and not isinstance(left, bool) else 0
+        end = (reported_at or now) + left if on else None
+        with self._lock:
+            prev = self._s.get(dev)
+            if prev is None:
+                self._s[dev] = {"on": on, "end": end, "since": None}
+                return None
+            if on and not prev["on"]:
+                self._s[dev] = {"on": True, "end": end, "since": now}
+                return {"dev": dev, "event": "started", "source": state.get("src"), "duration": left}
+            if on:
+                prev["end"] = end
+                return None
+            if prev["on"]:
+                ran = int(now - prev["since"]) if prev["since"] else None   # None if we missed the start
+                self._s[dev] = {"on": False, "end": None, "since": None}
+                return {"dev": dev, "event": "stopped", "reason": state.get("last"), "ran": ran}
+            return None
+
+    def tick(self, now=None):
+        now = time.time() if now is None else now
+        out = []
+        with self._lock:
+            for dev, s in self._s.items():
+                if s["on"] and s["end"] is not None and now > s["end"] + self.GRACE_SEC:
+                    ran = int(s["end"] - s["since"]) if s["since"] else None
+                    s.update(on=False, end=None, since=None)
+                    out.append({"dev": dev, "event": "stopped", "reason": "timer", "ran": ran})
+        return out
+
+    def forget(self, dev):
+        with self._lock:
+            self._s.pop(dev, None)
+
+
+def fmt_duration(sec):
+    sec = int(round(sec / 5.0) * 5) if sec >= 10 else int(sec)
+    hours, rest = divmod(sec, 3600)
+    minutes, seconds = divmod(rest, 60)
+    parts = []
+    if hours:
+        parts.append(f"{hours} h")
+    if minutes:
+        parts.append(f"{minutes} min")
+    if seconds and not hours:
+        parts.append(f"{seconds} s")
+    return " ".join(parts) or "0 s"
+
+
+_STOP_TEXT = {
+    "timeout": "Finished",
+    "timer": "Finished",
+    "manual_off": "Stopped manually",
+    "boot": "Stopped: the controller restarted",
+    "ota": "Stopped for a firmware update",
+}
+
+
+def notification_text(ev, name, actor=None):
+    """(title, body) for a watering event. `actor` is who pressed the button, when known."""
+    if ev["event"] == "started":
+        if ev.get("source") == "schedule":
+            how = "Scheduled run"
+        elif ev.get("source") == "catchup":
+            how = "Resumed a missed schedule after a restart"
+        else:
+            how = "Started manually" + (f" by {actor}" if actor else "")
+        dur = ev.get("duration")
+        return f"{name}: watering started", (f"{how} · up to {fmt_duration(dur)}" if dur else how)
+    reason = ev.get("reason")
+    body = _STOP_TEXT.get(reason, "Stopped")
+    if reason == "manual_off" and actor:
+        body += f" by {actor}"
+    if ev.get("ran") and reason in ("timeout", "timer", "manual_off"):
+        body += f" after {fmt_duration(ev['ran'])}"
+    return f"{name}: watering stopped", body

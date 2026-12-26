@@ -1824,5 +1824,56 @@ class Round30Tests(unittest.TestCase):
             self.assertIn("read -rsp", text, name)
 
 
+class Round31Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_each_device_id_in_a_user_systems_list_is_length_limited(self):
+        src = self._read("app.py")
+        self.assertIn("device_ids: list[Annotated[str, Field(max_length=32)]]", src)
+        self.assertIn("from typing import Annotated, Literal", src)
+
+    def test_known_limits_section_and_core_pin_are_documented(self):
+        doc = self._read("..", "docs", "03-Maintenance.md")
+        self.assertIn("\n## Known limits\n", doc)
+        self.assertLess(doc.index("\n## Known limits\n"), doc.index("\n## Troubleshooting\n"))
+        # the notes that used to be scattered through the update sections live only there now
+        self.assertEqual(doc.count("**Known limit (documented, not changed)"), 0)
+        self.assertEqual(doc.count("**Known limits (documented, not changed)"), 0)
+        self.assertIn("**version 3.1.2**", self._read("..", "docs", "06-USB-Flashing-Guide.md"))
+
+    def test_every_update_section_names_its_own_version_in_the_health_check(self):
+        import re
+        doc = self._read("..", "docs", "03-Maintenance.md")
+        parts = re.split(r"\*\*Updating from (1\.0\.\d+) to (1\.0\.\d+)", doc)
+        checked = 0
+        for i in range(1, len(parts) - 2, 3):
+            target, body = parts[i + 1], parts[i + 2]
+            body = body.split("\n\n**Updating from")[0]
+            for shown in re.findall(r'"version":"(1\.0\.\d+)"', body):
+                self.assertEqual(shown, target, "update to %s shows %s" % (target, shown))
+                checked += 1
+        self.assertGreater(checked, 5)
+
+    def test_the_update_steps_copy_every_backend_file(self):
+        doc = self._read("..", "docs", "03-Maintenance.md")
+        section = doc.split("**Updating from 1.0.43 to 1.0.44")[1].split("**Updating from 1.0.42")[0]
+        self.assertIn("Get-ChildItem *.py", section)
+        self.assertIn("sudo cp /tmp/*.py /opt/garden-backend/", section)
+
+    def test_no_stale_current_version_in_the_docs(self):
+        v = self._read("..", "VERSION").strip()
+        for rel in (("..", "README.md"), ("..", "Firmware", "README.md"), ("README.md",),
+                    ("..", "docs", "04-API.md")):
+            text = self._read(*rel)
+            for m in __import__("re").finditer(r"1\.0\.\d+", text.splitlines()[0]):
+                self.assertEqual(m.group(0), v, rel)
+
+
 if __name__ == "__main__":
     unittest.main()

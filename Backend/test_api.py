@@ -178,6 +178,10 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.put(url, headers=ha, json={"device_ids": []}).status_code, 422)
         self.assertEqual(self.c.put(url, headers=ha, json={"admin_password": "wrong wrong wrong", "device_ids": []}).status_code, 403)
         self.assertEqual(self.c.put(url, headers=ha, json={"admin_password": PW, "device_ids": []}).status_code, 200)
+        long_id = "g" * 5000
+        r = self.c.put(url, headers=ha, json={"admin_password": PW, "device_ids": [long_id]})
+        self.assertEqual(r.status_code, 422)
+        self.assertNotIn(long_id, r.text)             # a huge value is not echoed back in the error
 
     def test_huge_ids_are_422_not_500(self):
         ha, _ = self.auth("admin")

@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.43","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.44","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -193,6 +193,23 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.43 to 1.0.44 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend only.** No app rebuild and no flash: the app and firmware only carry the new version number.
+1. Copy all the backend files (PowerShell on your PC; adjust the folder to where you unzipped):
+   ```powershell
+   cd C:\Users\you\Downloads\Noyyal-1.0.44\Backend
+   scp (Get-ChildItem *.py | ForEach-Object Name) youruser@192.168.1.10:/tmp/
+   ```
+2. On the server (from PowerShell: `ssh -t youruser@192.168.1.10`, then):
+   ```bash
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && sleep 2 && curl -s http://127.0.0.1:8765/api/health
+   ```
+   The tests should end in `OK` (some tests are skipped on the server: they read the docs, app and firmware files, which are not there). The health check should show `"version":"1.0.44"`. If a test fails, keep the traceback and leave the service stopped.
+3. If you are coming from a version older than 1.0.35, also follow the older sections below (broker helper, ACL, `/srv/garden-fw`), and read the app and firmware notes there.
+
 **Updating from 1.0.42 to 1.0.43:** **backend only.** No app rebuild and no flash (they only carry the new version number).
 1. Copy the files (on your PC):
    ```bash
@@ -207,11 +224,6 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.43"`. If a test fails, keep the traceback and leave the service stopped.
-
-**Known limits (documented, not changed):**
-* The service trusts `X-Forwarded-For` from `127.0.0.1` (the Funnel proxy). A program running on the server itself that can reach `127.0.0.1:8765` could claim any client address and so sidestep the per-address block. It still faces the per-name counter, the slow password check and the 12-character minimum. Moving the backend to a Unix socket needs a Tailscale version whose `serve`/`funnel` accepts a `unix:` target; check with `tailscale funnel --help`.
-* The app cannot change a system's timezone (it stays at +5:30, the default). The API supports `tz_min` for anyone who needs another one.
-* A forced sign-out (the 90-day limit) does not remove the phone's push registration; only Sign out, a password change, a reset or a detected token reuse do. Push tokens belong to the user, not to a session.
 
 **Updating from 1.0.41 to 1.0.42:** **backend only.** No app rebuild and no flash (the app and firmware only carry the new version number).
 1. Copy the files (on your PC):
@@ -412,10 +424,6 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 3. New in the firmware: the controller reports `relayOps` and the restart reason, it keeps your setup settings, and after a soft restart it resets once and retries if the saved Wi-Fi does not connect (docs/03 Troubleshooting).
 4. App (optional): copy `App/lib` over yours and rebuild (docs/02 step 8a). It adds a "Fill in every field" message to the dialogs and re-reads your role about once a minute. To block screenshots of the sign-in and password screens, see "Optional: block screenshots" in docs/02.
 5. Checks: `noyyal-admin status <id>` shows `Firmware: 1.0.31` and the restart reason; unplug a controller and the app shows Offline within 2 minutes; run docs/08 section A2 on any controller whose relay wiring you changed.
-
-**Known limit (documented, not changed): "Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller loses power before the window ends, catch-up waters again for the time that is left. It stays within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. The reason it is not fixed: the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
-
-**Known limit (documented, not changed):** after a restart a schedule is skipped if the clock only becomes valid inside its own minute (for example power returns at 06:00:05) and "catch up after a restart" is off. The firmware treats that minute as already handled so a crash and quick restart cannot start the same run twice.
 
 **Updating from 1.0.29 to 1.0.30:** **backend, firmware and the Mosquitto drop-in** (the app is unchanged).
 1. Mosquitto (do this first; it is the fix for "Waiting for the system" after a reboot):
@@ -672,6 +680,48 @@ sudo tailscale funnel --https=8443 off                            # turn off
 ```
 
 If Funnel stops working after a Tailscale update or reboot, run the first command and, if needed, the "turn on" line again.
+
+## Known limits
+
+Things that were looked at, understood and deliberately left as they are, with the reason. None of them needs action; they are written down so that nobody has to rediscover them.
+
+**Watering safety**
+* **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.
+* **A run is always bounded on the controller**, but a hardware fault (a stuck relay, a relay module that chatters) is not something firmware can fix. The relay input is left floating in this build (`RELAY_FLOAT_OFF 1`); the proper transistor or MOSFET stage is in docs/06, and an independent timer in the water line is described under "Independent cutoff" below.
+* **"Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller loses power before the window ends, catch-up waters again for the time left, within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. Not fixed because the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
+* **With catch-up off, a schedule is skipped** if the clock only becomes valid inside its own minute (for example power returns at 06:00:05). The minute counts as handled so that a crash and quick restart cannot start the same run twice.
+* **The daily-water record** is saved to short-term memory every 10 minutes and at every run. A soft reset loses at most about 10 minutes of that; a power cut starts with an empty record.
+* **A stop and a restart between two 30-second status reports** looks like one continuous run, so that notification and log line can be missing.
+* **Controller clock:** network time is not authenticated. A wrong clock can move a schedule's start, but it cannot make a run longer than the limits, which are counted by the controller itself.
+
+**Sign-in and sessions**
+* **The sign-in brakes can lock the owner out of a *new* address.** After 10 wrong passwords for a name (15 minutes) or 60 failed sign-ins from anywhere (10 minutes, extended while refused attempts keep coming, one hour at most), only addresses that signed in during the last 30 days may try. Phones that are already signed in and known addresses are not affected; `sudo systemctl restart garden-backend` clears the brakes.
+* **Five wrong passwords block an address for 24 hours.** Everyone behind one carrier address (CGNAT) shares it. Refreshing an existing session is not affected; `noyyal-admin unblock` lifts it.
+* **Admin password confirmations share one counter** with "change my password". Someone holding a stolen admin token (30 minutes) could lock those confirmations for 15 minutes.
+* **A lost refresh answer is forgiven later** (1.0.40): a used-up token is accepted again if it is the last one used up, the token it produced was never used and it was never used twice. A copied old token can win only once; the phone's next refresh then raises the alarm. Tying it to an address would break the case it fixes (a phone retrying on a different network).
+* **The 120-second refresh grace** (a phone whose answer got lost may ask again) stays as it is.
+* **A forced sign-out** (the 90-day limit) does not remove the phone's push registration; only Sign out, a password change, a reset or a detected token reuse do. Push tokens belong to the user, not to a session.
+* **There is one admin.** An admin can reset or delete another admin's account; with one admin this cannot matter. Use `noyyal-admin` if you ever add a second.
+* **No certificate pinning** in the app (it trusts the phone's certificate store).
+* **`/api/refresh` and `/api/logout` have no per-address limit** for bad tokens: a bad token costs one hash and one read, and the tokens are 256 bits.
+
+**Server and network**
+* **The service trusts `X-Forwarded-For` from `127.0.0.1`** (the Funnel proxy). A program running on the server itself that can reach `127.0.0.1:8765` could claim any client address and sidestep the per-address block; it still faces the per-name counter, the slow password check and the 12-character minimum. A Unix socket does not fix this: uvicorn then either ignores the address entirely or trusts the client's own leftmost `X-Forwarded-For` entry. Keep the `/api/ip` check from docs/01 and repeat it after a Tailscale upgrade.
+* **The backend runs without `NoNewPrivileges` and `ProtectSystem`** because it calls `sudo garden-broker-user`. The sudoers rule and the script are tightly scoped (the system-id pattern is enforced in both).
+* **The broker accepts 32 connections**, and unauthenticated sockets count. A host on your LAN holding 32 of them stops controllers reconnecting; the valves keep working from their stored schedules and the backend uses a separate listener. A firewall limit is not reliable here because FreePBX rewrites the firewall at every boot.
+* **`noyyal-admin flash` uses the address the controller reports** and shows it with a y/N prompt; the update password is one-time and the image is signed.
+* **Dependencies:** `requirements.txt` has ranges for most packages. The protection is the hash-locked install (docs/01, "Do not skip this step"); check that `/opt/garden-backend/requirements.lock` exists.
+* **Timezone:** a system's timezone is kept at +5:30. The API accepts `tz_min`, but neither the app nor `noyyal-admin` changes it. A schedule's "first day" can be too late for a save for up to a day after a very large timezone change.
+* **A system deleted while its controller is offline** keeps its stored schedules and keeps watering by them (it cannot be told), until it is reset or reconfigured.
+
+**Firmware**
+* **Use ESP8266 core 3.1.2** (docs/06). The server key is read in a way that depends on that core's internals.
+* **Setup-portal password** is shared by all controllers (it only opens the setup page, never updates).
+* **The portal's `/update` blocking** relies on the order in which the core registers its routes; the board test is in docs/08.
+* **If `sign_key.h` cannot be read**, the controller turns network updates off completely (USB only) and says so on the serial monitor.
+
+**App**
+* **The copy-password button** cannot clear the clipboard once the app is in the background (Android refuses). Use it only when you are about to paste; the optional `FLAG_SECURE` setting in docs/02 hides the dialog from screenshots.
 
 ## Troubleshooting
 

@@ -10,7 +10,7 @@ The relay and valve wiring are up to you; set the pin and level in the sketch (s
 1. Install the Arduino IDE (2.x).
 2. File, Preferences, **Additional boards manager URLs**:
    `http://arduino.esp8266.com/stable/package_esp8266com_index.json`
-3. Tools, Board, Boards Manager: search **esp8266**, install "esp8266 by ESP8266 Community".
+3. Tools, Board, Boards Manager: search **esp8266**, and install "esp8266 by ESP8266 Community" **version 3.1.2** (choose it in the version drop-down, not "latest"). The firmware reads the server key in a way that depends on that core version, so do not upgrade the core without re-testing the controller's connection to the server (docs/08).
 4. Tools, Manage Libraries: install **PubSubClient** (Nick O'Leary), **ArduinoJson** (Benoit Blanchon, **version 7**) and **WiFiManager** (tzapu).
 5. If the board is not seen on the USB port, install the CH340 USB driver (many D1 minis use that chip).
 
@@ -70,7 +70,7 @@ the transistor inverts the logic, so the old firmware settings on the new wiring
 Whatever you use, **the relay must be silent when off:** after Stop, listen for a minute, and see the soak test in docs/08 section A2.
 
 **An independent cutoff is strongly recommended** (README, "How it keeps the water under control", and docs/03 "Independent cutoff").
-* `FW_VERSION`: shown in the app. Currently `"1.0.43"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.44"`.
 
 ## 3b. Driving the relay properly (recommended for every new build)
 
@@ -111,7 +111,7 @@ Either way, run the silent-when-off tests in docs/08 section A2 before the valve
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.43`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.44`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

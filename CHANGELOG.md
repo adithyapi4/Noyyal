@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.44
+**The stable build.** Backend and documentation only; no app change and no firmware change (only the version numbers).
+* **Backend:** each entry in the list of systems sent to "set a user's systems" is limited to 32 characters. Before, a 5000-character value got past the input check and was echoed back in the "unknown system" error. Now it is refused at once (422) without being repeated. (Admin only and harmless; tightened for tidiness.)
+* **Docs/03: a consolidated "Known limits" section** listing everything that was looked at, understood and deliberately left as it is, with the reason (watering safety, sign-in and sessions, server and network, firmware, app). The notes that were scattered through the update sections moved there.
+* **Docs/06: use ESP8266 core 3.1.2** (pick the version in the Boards Manager; do not upgrade without re-testing the server connection), because the firmware reads the server key in a way that depends on that core.
+* **Docs/03: the update steps copy every backend file**, so skipping a version cannot leave the server with mixed files (this happened between 1.0.42 and 1.0.43). The steps work from any earlier 1.0.x backend.
+* Docs/03: fixed the version shown in the 1.0.43 update section's health check.
+* Decided and recorded, no change: moving the backend to a Unix socket (uvicorn then either drops the client address or trusts the client's own `X-Forwarded-For`); a timezone setting in the app or `noyyal-admin` (kept out on purpose); the sudo helper that prevents `NoNewPrivileges`; the broker connection limit; the copy-password button.
+
 ## 1.0.43
 **Backend only** (from the review of 1.0.42). No app change, and no firmware change (only its version number).
 * **A repeated or mismatched ack is ignored.** An ack was matched by command id only, so someone holding one controller's MQTT password could repeat an ack for a command still in the recent-commands list and trigger a database write and a notification each time. Now only the first answer counts and it must name the command that was sent.

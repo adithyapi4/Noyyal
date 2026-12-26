@@ -1,4 +1,4 @@
-# Noyyal 1.0.43
+# Noyyal 1.0.44
 
 A home garden watering system you own end to end.
 
@@ -34,7 +34,7 @@ A home garden watering system you own end to end.
 | 4 | [Building the APK](docs/02-Building-the-APK.md) | Create the Flutter project, add Firebase, build and install the app |
 | 5 | [Test checklist](docs/08-Test-Checklist.md) | Check everything works before you rely on it |
 | - | [OTA updates](docs/05-OTA-Guide.md) | Sign a firmware on your PC and update a controller from the server, no cable |
-| - | [Maintenance](docs/03-Maintenance.md) | Daily commands, backups, updating, troubleshooting |
+| - | [Maintenance](docs/03-Maintenance.md) | Daily commands, backups, updating, **known limits**, troubleshooting |
 | - | [API reference](docs/04-API.md) | Every endpoint and the MQTT message format |
 
 ## How it keeps the water under control
@@ -58,6 +58,7 @@ A home garden watering system you own end to end.
 * Server: the database folder is private to the service user and the service runs with extra systemd restrictions (docs/03, "Server hardening").
 * **Signed firmware updates**: a controller installs a network update only if it is signed with your private key (which never leaves your PC). Updates are closed by default: the backend opens a 5-minute window with a one-time password for each update (docs/05). There is no shared OTA password.
 * Public address: Tailscale Funnel on port **8443**.
+* What was looked at and deliberately left as it is (with the reasons) is listed in docs/03, "Known limits".
 * Known limits: no rollback protection for signed updates; the update file travels unencrypted on the LAN; the setup Wi-Fi password is compiled into the firmware image, which travels unencrypted on the LAN (it only matters while a controller's setup network is open and an attacker is in radio range); the address a controller reports for its own update is trusted if it is any private LAN address (the one-time update password only opens that one controller's window); the controller's clock comes from unauthenticated NTP (the daily limit does not depend on it); a power cut resets the daily count. **Stop is deliberately never checked** (no expiry, no duplicate-id test): it must work almost every time, and a stale Stop can at worst cut a run short. Treat your LAN as trusted.
 * Controller to broker: **MQTT over TLS only**, pinned to your broker's key; each controller can only read its own commands/settings and write its own status.
 * Admin-only: creating systems and users, who sees what, the maximum water time, the activity log.
@@ -65,4 +66,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.43 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).
+1.0.44 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

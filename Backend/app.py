@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 import jwt
 import paho.mqtt.client as mqtt
@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.43"
+VERSION = "1.0.44"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -859,7 +859,7 @@ class PasswordChangeIn(BaseModel):
 
 class UserDevicesIn(BaseModel):
     admin_password: str = Field(min_length=1, max_length=256)     # the admin's OWN current password
-    device_ids: list[str] = Field(max_length=50)
+    device_ids: list[Annotated[str, Field(max_length=32)]] = Field(max_length=50)
 
 
 # -------------------------------------------------------------------- auth

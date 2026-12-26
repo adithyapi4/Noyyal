@@ -45,6 +45,8 @@ class FcmSender:
                 sa = json.load(f)
             self._sa = {k: sa[k] for k in ("project_id", "client_email", "private_key")}
             self._token_uri = sa.get("token_uri") or DEFAULT_TOKEN_URI
+            if not (isinstance(self._token_uri, str) and self._token_uri.startswith("https://")):
+                raise ValueError("token_uri must start with https://")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             log.error("Push notifications are off: cannot use %s (%s)", credentials_path, exc)
             return

@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.38"
+#define FW_VERSION "1.0.39"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -94,6 +94,8 @@ static_assert(sizeof(SIGN_PUBKEY) >= 200,    // a real RSA public key in PEM for
               "sign_key.h is empty or too short to be a public key. Create the firmware signing key pair (docs/05) and paste the whole public.key into sign_key.h.");
 static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
               "Set SETUP_AP_PASSWORD (8 to 63 characters) in device_config.h");
+static_assert(RELAY_PIN != PORTAL_PIN,
+              "RELAY_PIN and PORTAL_PIN must be different pins: the setup button's pull-up would drive the relay at every start");
 static_assert(CONFIG_CHECKED == 1,
               "Open device_config.h, set your pins, relay level and passwords, then set CONFIG_CHECKED to 1");
 
@@ -748,7 +750,10 @@ void checkSchedules() {
   time_t local = time(nullptr) + (time_t)cfg.tzMin * 60;
   if (!catchUpDone) {
     catchUpDone = true;                      // only the first time the clock is valid after boot
-    if (cfg.catchUp) catchUpOnce(local);
+    if (cfg.catchUp) {
+      catchUpOnce(local);
+      lastKey = (uint32_t)(local / 60);      // the minute we woke up in is now handled either way (no second start)
+    }
     // The record of which schedule already ran this minute is lost in a restart (and so is the daily
     // budget). A controller that crashed at 06:00:20 and is back at 06:00:40 must not start the 06:00
     // schedule again from nothing: treat the minute it wakes up in as already handled. (With "catch up

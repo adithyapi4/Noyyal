@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.39
+**Backend, app and firmware** (from the review of 1.0.38). Everything here is an edge case.
+* **App: a new system's password could be lost.** Adding a system reloaded the list before showing the one-time controller password, and leaving the screen during that reload skipped the dialog. The dialog now comes first, on the app's root navigator, and the list reloads afterwards. Rotating a password does the same.
+* **Firmware: `RELAY_PIN` must differ from `PORTAL_PIN`.** The build now stops if they are equal (the setup button's pull-up would otherwise drive an active-high relay at every start). Docs/06 lists the pins that are safe for a relay (D1, D2, D5, D6, D7) and those to avoid (D3, D4, D8, D0).
+* **Firmware: no second start after a restart with "catch up" on.** If the controller woke in the start minute of a short schedule and catch-up decided it was too late to run, the normal check then started it again from the full length. The wake-up minute is now marked handled in both cases.
+* **Backend: environment numbers are range-checked.** `GARDEN_MQTT_PORT`, `GARDEN_AUDIT_DAYS`, `GARDEN_AUDIT_MAX_ROWS`, `GARDEN_NAME_FAIL_MAX`, `GARDEN_LOGIN_FLOOD_*` and `GARDEN_IP_BLOCK_HOURS` no longer crash the start on a typo, and cannot be set to values that break sign-in (`GARDEN_NAME_FAIL_MAX=0` used to refuse every address not seen in 30 days).
+* **Backend: made-up names can no longer push a locked name out of the sign-in table.** When the table is full, unlocked entries are forgotten before locked ones.
+* **Push:** the service account's `token_uri` must start with `https://`, otherwise push stays off and the log says why.
+* Docs/01 reads the backend password with `read -rs` so it is not kept in shell history.
+* Looked at and left alone: `put_config` still rate-limits before checking access (stops free probing of system ids); the broker's `max_connections 32` (a firewall limit is not reliable here, see 1.0.33).
+
 ## 1.0.38
 **Backend only** (from the review of 1.0.37). No app change, and no firmware change (the firmware version number moves with the release; flash only if you want it).
 * **An unchanged save no longer creates a new settings version.** `PUT /api/devices/{id}/config` always bumped the version and published the config, even for `{}` or for the same values, and a controller rewrites its flash file for every new version. Any user with access to a system could do this 30 times a minute, and pressing Save in the app without a change did it once. The server now compares the cleaned values with the stored ones and, when nothing differs, answers with the current settings without touching the database or the broker. A real change behaves exactly as before. (There is deliberately no extra per-system cap on saves: it could be used to stop an admin lowering a limit in an emergency.)

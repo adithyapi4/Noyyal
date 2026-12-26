@@ -677,7 +677,7 @@ class LoginThrottle:
                 for k in [k for k, e in self._d.items() if e[2] <= now and now - e[1] > self.window_sec]:
                     del self._d[k]
                 if len(self._d) > self.max_keys:
-                    for k in sorted(self._d, key=lambda k: self._d[k][1])[: len(self._d) - self.max_keys]:
+                    for k in sorted(self._d, key=lambda k: (self._d[k][2] > now, self._d[k][1]))[: len(self._d) - self.max_keys]:
                         del self._d[k]
             return 0
 

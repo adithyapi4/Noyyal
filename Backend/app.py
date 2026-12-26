@@ -31,14 +31,32 @@ import push
 log = logging.getLogger("uvicorn.error")
 
 JWT_SECRET = os.environ.get("GARDEN_JWT_SECRET", "")
+def _env_int(name, default, low=1, high=None):
+    """A setting from the environment, kept within [low, high]; a typo never crashes the start-up."""
+    try:
+        v = int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    v = max(low, v)
+    return min(high, v) if high is not None else v
+
+
+def _env_float(name, default, low=0.0):
+    try:
+        v = float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    return default if v != v else max(low, v)     # NaN falls back to the default
+
+
 MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
-MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
+MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.38"
+VERSION = "1.0.39"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
-AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
-AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
+AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
+AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
 BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-broker-user")
 
 ACCESS_TTL = 30 * 60              # access token: 30 minutes
@@ -48,7 +66,7 @@ DEFAULT_ON_SEC = 600              # used when the app does not say how long to w
 
 throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
 event_limiter = logic.RateLimiter(max_events=30, window_sec=3600)   # watering events per system per hour
-NAME_FAIL_MAX = int(os.environ.get("GARDEN_NAME_FAIL_MAX", "10"))
+NAME_FAIL_MAX = _env_int("GARDEN_NAME_FAIL_MAX", 10)
 name_fails = logic.FailCounter(max_fails=NAME_FAIL_MAX, window_sec=900, max_keys=5000)   # failures per name, any address
 _no_address_total = [0]
 _no_address_lock = threading.Lock()
@@ -97,24 +115,16 @@ MAX_BODY_BYTES = 32 * 1024              # larger request bodies are refused with
 # An address with this many failed logins inside 24 hours is blocked (an IPv6 address counts as its
 # whole /64). The block lasts GARDEN_IP_BLOCK_HOURS (default 24); 0 = until an admin runs
 # "noyyal-admin unblock".
-def _env_int(name, default, low=1):
-    """A setting from the environment, never below `low` and never a crash at start-up over a typo."""
-    try:
-        return max(low, int(os.environ.get(name, str(default))))
-    except ValueError:
-        return default
-
-
 IP_FAIL_MAX = _env_int("GARDEN_IP_FAIL_MAX", 5)
-IP_BLOCK_HOURS = float(os.environ.get("GARDEN_IP_BLOCK_HOURS", "24"))
+IP_BLOCK_HOURS = _env_float("GARDEN_IP_BLOCK_HOURS", 24.0)
 ip_fails = logic.FailCounter(max_fails=IP_FAIL_MAX, window_sec=24 * 3600)
 BLOCKED_MSG = "Too many failed attempts. This address is blocked."
 
 # Global brake: when more than LOGIN_FLOOD_MAX sign-ins fail within LOGIN_FLOOD_MINUTES (from anyone),
 # for the next LOGIN_FLOOD_MINUTES only addresses that signed in successfully during the last
 # KNOWN_IP_DAYS days may try. Everyone else is refused at once, without the slow password check.
-LOGIN_FLOOD_MAX = int(os.environ.get("GARDEN_LOGIN_FLOOD_MAX", "60"))
-LOGIN_FLOOD_MINUTES = int(os.environ.get("GARDEN_LOGIN_FLOOD_MINUTES", "10"))
+LOGIN_FLOOD_MAX = _env_int("GARDEN_LOGIN_FLOOD_MAX", 60)
+LOGIN_FLOOD_MINUTES = _env_int("GARDEN_LOGIN_FLOOD_MINUTES", 10)
 KNOWN_IP_DAYS = 30
 flood = logic.FloodGuard(max_fails=LOGIN_FLOOD_MAX, window_sec=LOGIN_FLOOD_MINUTES * 60,
                          hold_sec=LOGIN_FLOOD_MINUTES * 60)

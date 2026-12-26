@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'activity_screen.dart';
 import 'api.dart';
 import 'dialogs.dart';
+import 'main.dart' show navKey;
 import 'models.dart';
 
 /// Admin only: add and remove systems, create users, choose who sees which system.
@@ -78,9 +79,13 @@ class _SystemsTabState extends State<_SystemsTab> {
     setState(() => _busy = true);
     try {
       final created = await Api.instance.createDevice(v[1], v[0].trim());
-      await _load();
-      if (!mounted) return;
-      await showCredentialsDialog(context, created.credentials, created.device.name);
+      // The password exists only in this dialog, so show it FIRST and on the app's root navigator (it
+      // survives leaving this screen), and only then reload the list.
+      final dialogContext = navKey.currentContext ?? (mounted ? context : null);
+      if (dialogContext != null) {
+        await showCredentialsDialog(dialogContext, created.credentials, created.device.name);
+      }
+      if (mounted) await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
     } catch (_) {
@@ -104,8 +109,8 @@ class _SystemsTabState extends State<_SystemsTab> {
     setState(() => _busy = true);
     try {
       final c = await Api.instance.rotateDevicePassword(d.id, pw);
-      if (!mounted) return;
-      await showCredentialsDialog(context, c, d.name);
+      final dialogContext = navKey.currentContext ?? (mounted ? context : null);
+      if (dialogContext != null) await showCredentialsDialog(dialogContext, c, d.name);
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);
     } catch (_) {

@@ -1592,5 +1592,75 @@ class PasswordHashUpgradeTests(unittest.TestCase):
         self.assertFalse(logic.verify_password("x", "scrypt$32768$32$1$AAAA$AAAA"))
 
 
+class Round26Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_locked_names_survive_eviction_by_junk_names(self):
+        t = logic.LoginThrottle(max_keys=20)
+        now = 1000.0
+        for _ in range(t.max_fails + 1):
+            t.begin("victim", now)                  # the last begin locks the name
+        self.assertGreater(t.begin("victim", now), 0)
+        for i in range(200):
+            t.begin("junk%d" % i, now + 1 + i)
+        self.assertGreater(t.begin("victim", now + 300), 0, "the locked name was forgotten")
+
+    def test_env_numbers_are_checked(self):
+        import os
+        src = self._read("app.py")
+        for name in ("GARDEN_MQTT_PORT", "GARDEN_AUDIT_DAYS", "GARDEN_AUDIT_MAX_ROWS", "GARDEN_NAME_FAIL_MAX",
+                     "GARDEN_LOGIN_FLOOD_MAX", "GARDEN_LOGIN_FLOOD_MINUTES", "GARDEN_IP_BLOCK_HOURS"):
+            self.assertNotIn('int(os.environ.get("%s"' % name, src)
+            self.assertNotIn('float(os.environ.get("%s"' % name, src)
+        # _env_int must be defined before its first use
+        self.assertLess(src.index("def _env_int("), src.index("= _env_int("))
+        ns = {}
+        start = src.index("def _env_int(")
+        end = src.index("MQTT_HOST = ")
+        exec("import os\n" + src[start:end], ns)
+        for value, want in (("0", 1), ("-5", 1), ("abc", 10), ("", 10), ("7", 7)):
+            os.environ["T_X"] = value
+            self.assertEqual(ns["_env_int"]("T_X", 10), want, value)
+        os.environ["T_X"] = "99999"
+        self.assertEqual(ns["_env_int"]("T_X", 1883, 1, 65535), 65535)
+        for value, want in (("nan", 24.0), ("x", 24.0), ("-1", 0.0), ("0", 0.0), ("2.5", 2.5)):
+            os.environ["T_X"] = value
+            self.assertEqual(ns["_env_float"]("T_X", 24.0), want, value)
+        del os.environ["T_X"]
+
+    def test_push_refuses_a_non_https_token_uri(self):
+        self.assertIn('startswith("https://")', self._read("push.py"))
+
+    def test_firmware_guards(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("static_assert(RELAY_PIN != PORTAL_PIN", ino)
+        block = ino.split("if (cfg.catchUp) {")[1].split("}")[0]
+        self.assertIn("catchUpOnce(local);", block)
+        self.assertIn("lastKey = (uint32_t)(local / 60);", block)
+
+    def test_the_new_password_dialog_comes_before_the_reload(self):
+        dart = self._read("..", "App", "lib", "admin_screen.dart")
+        add = dart.split("Future<void> _add()")[1].split("Future<void> _rotate")[0]
+        self.assertLess(add.index("showCredentialsDialog("), add.index("_load()"))
+        self.assertIn("navKey.currentContext", add)
+        self.assertIn("import 'main.dart' show navKey;", dart)
+
+    def test_the_mqtt_password_is_not_typed_into_the_shell_history(self):
+        doc = self._read("..", "docs", "01-Initial-Deployment.md")
+        self.assertNotIn("'<BACKEND-MQTT-PASSWORD>' |", doc)
+        self.assertIn("read -rsp", doc)
+
+    def test_versions_agree(self):
+        v = self._read("..", "VERSION").strip()
+        self.assertIn('VERSION = "%s"' % v, self._read("app.py"))
+        self.assertIn('#define FW_VERSION "%s"' % v, self._read("..", "Firmware", "garden_valve", "garden_valve.ino"))
+
+
 if __name__ == "__main__":
     unittest.main()

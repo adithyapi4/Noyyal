@@ -139,10 +139,11 @@ sudo chmod 440 /etc/sudoers.d/garden-backend && sudo visudo -c
 
 ## 4. Secrets file
 
-Run these two commands, with your backend password in place of `<BACKEND-MQTT-PASSWORD>`:
+Run these commands. The first asks for your backend password (paste it, nothing is shown), so it never lands in your shell history:
 
 ```bash
-printf 'GARDEN_JWT_SECRET=%s\nGARDEN_MQTT_PASS=%s\n' "$(openssl rand -hex 32)" '<BACKEND-MQTT-PASSWORD>' | sudo tee /etc/garden/backend.env >/dev/null
+read -rsp 'Backend MQTT password: ' MQTTPW; echo
+printf 'GARDEN_JWT_SECRET=%s\nGARDEN_MQTT_PASS=%s\n' "$(openssl rand -hex 32)" "$MQTTPW" | sudo tee /etc/garden/backend.env >/dev/null; unset MQTTPW
 sudo chown root:garden /etc/garden/backend.env && sudo chmod 640 /etc/garden/backend.env
 ```
 
@@ -166,7 +167,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.38","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.39","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.14
+Fourteenth round of review fixes: **backend, app and docs** (firmware: version number only, re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
+* **Stolen refresh tokens are noticed.** Every password sign-in starts a chain of refresh tokens (one per phone). A used-up token is kept for 3 days; presenting one again after its 30-second grace period ends that phone's whole chain and writes a `token_reuse` line to the activity log. Whoever refreshed first (the owner or a thief) is signed out, and the owner signs in again; other phones are not touched. A thief who refreshes within the 30-second window of the owner is not caught (that is what the grace period costs). Tests: replay, other phone unaffected, logout ends the chain, upgrade of an old database.
+* **A session cannot live forever.** However often it is refreshed, a phone must sign in with the password again after 90 days.
+* **Used-up tokens no longer take slots:** the cap of 20 counts only current tokens.
+* **The app no longer fails at launch** if the phone's secure storage cannot be read (after a lock-screen or keystore change): it clears it and shows the sign-in screen.
+* **`noyyal-admin` reads `backend.env` for every command** (a `GARDEN_DB` set there was ignored by everything but `flash`), and promote, demote, delete-user, grant and revoke write the cleaned-up user name to the activity log.
+* **The list of systems stops polling while another screen is open** (it had asked every 5 s on top of the detail screen's 3 s).
+* **Docs:** `ss -ltnp | grep 8883` after the broker restart (docs/01), the WiFiManager route check, token-reuse and launch tests (docs/08), the name-brake trade-off (docs/03).
+* Not changed (by choice): `bind_interface` stays a documented step (it needs your card's name), the per-name brake trade-off.
+
 ## 1.0.13
 Thirteenth round of review fixes: **backend and app** (firmware: version number only, re-flashing is optional). Nothing is deployed yet, so use this build as it is. Upgrade steps: docs/03.
 * **A slow push no longer delays the activity log or loses events.** The worker that writes the log hands pushes to a second worker with its own queue. If Firebase is slow or unreachable, only the pushes wait (and, once that queue is full, are dropped with a log line); "started" and "stopped" lines appear at once. A test uses a push that hangs.

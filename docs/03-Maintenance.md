@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.13","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.14","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -76,6 +76,7 @@ password check, so your own phones, which refresh their sessions all the time, k
 * Failed sign-ins for user names that do not exist are listed at most 20 per hour; the rest become one summary line ("N more failed sign-ins ...").
   Failures for real accounts are always listed (they are limited by the lockout anyway). The log is also capped at
   `GARDEN_AUDIT_MAX_ROWS` (200000) lines, so a flood cannot fill the disk.
+* The same trade-off applies to the per-name brake: someone failing sign-ins for `admin` can stop that account from signing in from a *new* address for a while. Phones already signed in and known addresses are not affected.
 * The cost: during an attack a **new phone or a new network** (not seen for 30 days) cannot sign in until the brake ends, at most about 10 minutes
   after the attack stops. Already signed-in phones are not affected.
 
@@ -175,6 +176,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.13 to 1.0.14:** backend and app change (firmware: version number only). The database upgrades itself: the refresh-token table gets three columns, and tokens that are signed in now count their 90 days from the upgrade. No broker or sudoers change. `noyyal-admin` now reads `/etc/garden/backend.env` for every command, so run it as before (a `GARDEN_DB` set there is now honoured everywhere).
 **Updating from 1.0.12 to 1.0.13:** backend and app change (firmware: version number only). One manual step: replace the sudoers line (docs/01, step 3d) with the new one that allows only a real system id as argument, then `sudo visudo -c`. Own scripts that call `PUT /api/devices/{id}/config` with `schedules` must now send `base_ver` (the `config.version` they read).
 **Updating from 1.0.11 to 1.0.12:** backend and app change; the controller firmware is unchanged apart from its version number, so flashing it again is optional. Nothing in the database or the broker changes: copy the backend files, restart `garden-backend`, install the new app.
 **Updating from 1.0.10 to 1.0.11:** backend, `deploy/garden-broker-user`, the **broker configuration** (separate logins per port), controller firmware (1.0.11) and docs change. Broker steps (from the new `Backend` folder):

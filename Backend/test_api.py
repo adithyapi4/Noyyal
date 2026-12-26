@@ -6,6 +6,7 @@ virtual environment, after `pip install httpx`:
 They use a temporary database and a stand-in for the message broker, so nothing real is touched.
 The tests skip themselves when FastAPI / httpx / paho are not installed.
 """
+import time
 import os
 import tempfile
 import unittest
@@ -190,8 +191,32 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 200)   # a lost answer, retried
         with db.connect() as con:                       # after the grace period it is dead
-            con.execute("UPDATE refresh_tokens SET expires_at=1 WHERE token_hash=?", (appmod._sha256(rt),))
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)
+
+    def test_replaying_a_used_up_token_ends_that_phones_chain_and_is_logged(self):
+        _, mine = self.auth("alice")
+        other = self.login("alice").json()                       # a second phone
+        rt = mine["refresh_token"]
+        newer = self.c.post("/api/refresh", json={"refresh_token": rt}).json()["refresh_token"]
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET rotated_at=rotated_at-100 WHERE token_hash=?", (appmod._sha256(rt),))
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": rt}).status_code, 401)   # the copy
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": newer}).status_code, 401)  # and its chain
+        self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": other["refresh_token"]}).status_code, 200)
+        with db.connect() as con:
+            acts = [r["action"] for r in con.execute("SELECT action FROM audit")]
+        self.assertIn("token_reuse", acts)
+
+    def test_a_chain_cannot_outlive_the_session_limit(self):
+        _, tokens = self.auth("alice")
+        with db.connect() as con:
+            con.execute("UPDATE refresh_tokens SET session_start=?, expires_at=?",
+                        (int(time.time()) - appmod.SESSION_MAX_SEC + 100, int(time.time()) + 100))
+        new = self.c.post("/api/refresh", json={"refresh_token": tokens["refresh_token"]}).json()
+        with db.connect() as con:
+            exp = con.execute("SELECT expires_at FROM refresh_tokens WHERE rotated_at=0").fetchone()[0]
+        self.assertLessEqual(exp, int(time.time()) + 101)           # not another 30 days
 
     def test_logout_also_ends_the_token_a_refresh_just_replaced(self):
         _, tokens = self.auth("alice")

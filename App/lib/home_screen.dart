@@ -57,14 +57,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _open(Device d) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => DeviceScreen(initial: d)));
+  // While a detail screen is open it polls by itself (every 3 s): this list stops asking, and catches up on return.
+  Future<void> _open(Device d) async {
+    _poller.pause();
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => DeviceScreen(initial: d)));
+    if (!mounted) return;
+    _poller.resume();
+    _load();
   }
 
-  void _manage() {
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const AdminScreen()))
-        .then((_) => _load());
+  Future<void> _manage() async {
+    _poller.pause();
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AdminScreen()));
+    if (!mounted) return;
+    _poller.resume();
+    _load();
   }
 
   Future<void> _changePassword() async {
@@ -78,7 +85,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
       ok: 'Change',
     );
-    if (v == null) return;
+    if (v == null || !mounted) return;
     if (v[1] != v[2]) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('The two new passwords are not the same')));

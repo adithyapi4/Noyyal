@@ -274,7 +274,7 @@ class _UsersTabState extends State<_UsersTab> {
       ],
       ok: 'Change',
     );
-    if (v == null) return;
+    if (v == null || !mounted) return;
     if (v[1] != v[2]) {
       _snack(context, 'The two new passwords are not the same');
       return;

@@ -12,6 +12,19 @@ class Poller with WidgetsBindingObserver {
 
   Timer? _timer;
   bool _running = false;
+  bool _paused = false;
+
+  /// Stops ticking while another screen covers this one (it has its own polling); [resume] starts again.
+  void pause() {
+    _paused = true;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  void resume() {
+    _paused = false;
+    _begin();
+  }
 
   void start() {
     WidgetsBinding.instance.addObserver(this);
@@ -26,6 +39,7 @@ class Poller with WidgetsBindingObserver {
 
   void _begin() {
     _timer?.cancel();
+    if (_paused) return;
     _timer = Timer.periodic(interval, (_) => _tick());
   }
 
@@ -45,6 +59,7 @@ class Poller with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_paused) return;
       _begin();
       _tick();
     } else {

@@ -464,7 +464,7 @@ class Round5Tests(unittest.TestCase):
             self.assertNotIn("\n", v)
 
     def test_new_security_lines(self):
-        for action, det in (("login_no_address", {"count": 3}), ("login_name_brake", {}),
+        for action, det in (("login_no_address", {"count": 3}), ("login_name_brake", {}), ("token_reuse", {}),
                             ("events_dropped", {"count": 7})):
             row = {"id": 1, "ts": 1000, "actor": "system", "action": action, "detail": det,
                    "device_name": "Front lawn"}

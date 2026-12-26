@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.13"
+#define FW_VERSION "1.0.14"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).

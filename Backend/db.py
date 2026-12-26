@@ -68,7 +68,10 @@ CREATE INDEX IF NOT EXISTS audit_cmd ON audit(command_id);
 CREATE TABLE IF NOT EXISTS refresh_tokens (
     token_hash TEXT PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    family     TEXT    NOT NULL DEFAULT '',   -- one phone's chain of tokens (each refresh continues it)
+    rotated_at INTEGER NOT NULL DEFAULT 0,    -- 0 = the current token of its chain; else when it was used up
+    session_start INTEGER NOT NULL DEFAULT 0  -- when the chain began (password sign-in): caps its total life
 );
 """
 
@@ -98,6 +101,15 @@ def migrate(con):
         con.execute("ALTER TABLE devices ADD COLUMN catch_up INTEGER NOT NULL DEFAULT 0")
     if "max_daily_sec" not in dcols:
         con.execute("ALTER TABLE devices ADD COLUMN max_daily_sec INTEGER NOT NULL DEFAULT 10800")
+    rcols = [r["name"] for r in con.execute("PRAGMA table_info(refresh_tokens)")]
+    if rcols and "family" not in rcols:
+        con.execute("ALTER TABLE refresh_tokens ADD COLUMN family TEXT NOT NULL DEFAULT ''")
+        con.execute("ALTER TABLE refresh_tokens ADD COLUMN rotated_at INTEGER NOT NULL DEFAULT 0")
+        con.execute("ALTER TABLE refresh_tokens ADD COLUMN session_start INTEGER NOT NULL DEFAULT 0")
+        # tokens from an older version: each is its own chain, and its life counts from now
+        con.execute("UPDATE refresh_tokens SET family=token_hash, session_start=?", (int(time.time()),))
+    if rcols:
+        con.execute("CREATE INDEX IF NOT EXISTS refresh_family ON refresh_tokens(family)")
 
 
 def init():
@@ -208,26 +220,31 @@ def save_push_token(con, user_id, token, now):
 
 
 MAX_REFRESH_TOKENS_PER_USER = 20
+# A used-up token is kept this long, so that using it again (a copy somebody took) is recognised.
+REFRESH_REUSE_KEEP_SEC = 3 * 86400
 
 
 def trim_refresh_tokens(con, user_id):
-    """A user keeps their 20 newest refresh tokens (rows are added in order). Tokens that have already run out
-    (the old side of a rotation) are removed first so that they do not take slots from live ones."""
-    con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?", (user_id, int(time.time())))
+    """Tidy one user's tokens. Expired ones go first, then used-up ones that are no longer needed for reuse
+    detection. Then the user keeps their 20 newest CURRENT tokens (used-up ones do not take slots)."""
+    now = int(time.time())
+    con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?", (user_id, now))
+    con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at>0 AND rotated_at<?",
+                (user_id, now - REFRESH_REUSE_KEEP_SEC))
     con.execute(
-        "DELETE FROM refresh_tokens WHERE user_id=? AND token_hash NOT IN "
-        "(SELECT token_hash FROM refresh_tokens WHERE user_id=? ORDER BY rowid DESC LIMIT ?)",
+        "DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at=0 AND token_hash NOT IN "
+        "(SELECT token_hash FROM refresh_tokens WHERE user_id=? AND rotated_at=0 ORDER BY rowid DESC LIMIT ?)",
         (user_id, user_id, MAX_REFRESH_TOKENS_PER_USER))
 
 
 def purge_refresh_tokens(con, now):
-    con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(now),))
+    con.execute("DELETE FROM refresh_tokens WHERE expires_at < ? OR (rotated_at>0 AND rotated_at<?)",
+                (int(now), int(now) - REFRESH_REUSE_KEEP_SEC))
 
 
-def drop_rotated_tokens(con, user_id, now, window_sec):
-    """Delete the user's refresh tokens that are about to run out (the ones a rotation left in its grace period)."""
-    return con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?",
-                       (user_id, int(now) + int(window_sec))).rowcount
+def drop_family(con, family):
+    """End one phone's whole chain of tokens (sign-out, or a used-up token was used again)."""
+    return con.execute("DELETE FROM refresh_tokens WHERE family=?", (family,)).rowcount
 
 
 def purge_blocked_ips(con, now):

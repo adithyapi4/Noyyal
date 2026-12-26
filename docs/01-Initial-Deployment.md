@@ -88,6 +88,7 @@ LAN_IF=$(ip -o -4 route show to default | awk '{print $5}' | head -1); echo "LAN
 ip -br a show "$LAN_IF"                                  # check: this card has your LAN address (192.168.x.x or 10.x.x.x)
 sudo sed -i "s/^# bind_interface eth0$/bind_interface $LAN_IF/" /etc/mosquitto/conf.d/garden.conf
 grep -n bind_interface /etc/mosquitto/conf.d/garden.conf   # must show the line without a leading '#'
+# after Mosquitto has been (re)started in step 3e: sudo ss -ltnp | grep 8883   # must show <LAN address>:8883, never *:8883 or 0.0.0.0:8883
 ```
 
 If that card does not come up before Mosquitto starts after a reboot, Mosquitto will not start; then check
@@ -152,7 +153,7 @@ sudo cp deploy/garden-backend.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.13","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.14","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

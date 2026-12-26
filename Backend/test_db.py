@@ -227,8 +227,8 @@ class Round7Db(Base):
     def test_expired_refresh_tokens_are_purged(self):
         with db.connect() as con:
             u = add_user(con, "a")
-            con.execute("INSERT INTO refresh_tokens VALUES ('old', ?, 100)", (u["id"],))
-            con.execute("INSERT INTO refresh_tokens VALUES ('new', ?, 900)", (u["id"],))
+            con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES ('old', ?, 100)", (u["id"],))
+            con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES ('new', ?, 900)", (u["id"],))
             db.purge_refresh_tokens(con, 500)
             left = [r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")]
         self.assertEqual(left, ["new"])
@@ -308,15 +308,55 @@ class Round11Db(Base):
             left = {r["ip"] for r in db.list_blocked(con)}
         self.assertEqual(left, {"2.2.2.2", "3.3.3.3"})
 
-    def test_drop_rotated_tokens_only_takes_those_about_to_expire(self):
+    def test_drop_family_ends_one_chain_only(self):
         with db.connect() as con:
             u = add_user(con, "bob")["id"]
-            for name, exp in (("rotated", 1020), ("normal", 1000 + 30 * 86400)):
-                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
-                            (name, u, exp))
-            self.assertEqual(db.drop_rotated_tokens(con, u, 1000, 35), 1)
+            for name, fam in (("a1", "F1"), ("a2", "F1"), ("b1", "F2")):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family) VALUES (?,?,?,?)",
+                            (name, u, 9e9, fam))
+            self.assertEqual(db.drop_family(con, "F1"), 2)
             left = [r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")]
-        self.assertEqual(left, ["normal"])
+        self.assertEqual(left, ["b1"])
+
+    def test_used_up_tokens_do_not_take_slots_and_are_kept_for_reuse_detection(self):
+        import time
+        now = int(time.time())
+        with db.connect() as con:
+            u = add_user(con, "dan")["id"]
+            for i in range(db.MAX_REFRESH_TOKENS_PER_USER):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family) VALUES (?,?,?,?)",
+                            (f"live{i}", u, now + 86400, f"f{i}"))
+            for i in range(10):          # used up an hour ago: still needed to spot a replay
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, rotated_at) "
+                            "VALUES (?,?,?,?,?)", (f"used{i}", u, now + 86400, "f0", now - 3600))
+            con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, rotated_at) "
+                        "VALUES ('ancient', ?, ?, 'f0', ?)", (u, now + 86400, now - db.REFRESH_REUSE_KEEP_SEC - 10))
+            db.trim_refresh_tokens(con, u)
+            left = {r[0] for r in con.execute("SELECT token_hash FROM refresh_tokens")}
+        self.assertEqual(len([x for x in left if x.startswith("live")]), db.MAX_REFRESH_TOKENS_PER_USER)
+        self.assertEqual(len([x for x in left if x.startswith("used")]), 10)
+        self.assertNotIn("ancient", left)
+
+    def test_old_database_gets_the_token_chain_columns(self):
+        import sqlite3, tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), "old.db")
+        c = sqlite3.connect(path)
+        c.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT, pw_hash TEXT, created_at INTEGER);"
+                        "CREATE TABLE devices(id TEXT PRIMARY KEY);"
+                        "CREATE TABLE refresh_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, expires_at INTEGER);"
+                        "INSERT INTO refresh_tokens VALUES ('t', 1, 9999999999);")
+        c.commit(); c.close()
+        old = db.DB_PATH
+        db.DB_PATH = path
+        try:
+            with db.connect() as con:
+                db.migrate(con)
+                row = con.execute("SELECT family, rotated_at, session_start FROM refresh_tokens").fetchone()
+        finally:
+            db.DB_PATH = old
+        self.assertEqual(row["family"], "t")
+        self.assertEqual(row["rotated_at"], 0)
+        self.assertGreater(row["session_start"], 0)
 
 
     def test_trim_does_not_let_expired_tokens_take_slots(self):

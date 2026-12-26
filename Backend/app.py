@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.13"
+VERSION = "1.0.14"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -43,6 +43,7 @@ BROKER_HELPER = os.environ.get("GARDEN_BROKER_HELPER", "/usr/local/sbin/garden-b
 
 ACCESS_TTL = 30 * 60              # access token: 30 minutes
 REFRESH_TTL = 30 * 24 * 3600      # refresh token: 30 days (renewed each time it is used)
+SESSION_MAX_SEC = 90 * 24 * 3600  # but a phone must sign in with the password again at least every 90 days
 DEFAULT_ON_SEC = 600              # used when the app does not say how long to water
 
 throttle = logic.LoginThrottle()        # sign-in, per username (real or made up, so both look the same)
@@ -765,14 +766,20 @@ def _sha256(text):
 REFRESH_GRACE_SEC = 30
 
 
-def issue_tokens(con, user_id):
+def issue_tokens(con, user_id, family=None, session_start=None):
+    """A password sign-in starts a new chain (family). A refresh continues the chain it came from, and the
+    chain can never live longer than SESSION_MAX_SEC from its start."""
     now = int(time.time())
+    family = family or secrets.token_urlsafe(9)
+    session_start = session_start or now
     tv = con.execute("SELECT token_ver FROM users WHERE id=?", (user_id,)).fetchone()["token_ver"]
     access = jwt.encode({"sub": str(user_id), "iat": now, "exp": now + ACCESS_TTL,
                          "typ": "access", "tv": tv}, JWT_SECRET, algorithm="HS256")
     refresh = secrets.token_urlsafe(32)
-    con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at) VALUES (?,?,?)",
-                (_sha256(refresh), user_id, now + REFRESH_TTL))
+    con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, session_start) "
+                "VALUES (?,?,?,?,?)",
+                (_sha256(refresh), user_id, min(now + REFRESH_TTL, session_start + SESSION_MAX_SEC),
+                 family, session_start))
     db.trim_refresh_tokens(con, user_id)
     return {"access_token": access, "refresh_token": refresh,
             "token_type": "bearer", "expires_in": ACCESS_TTL}
@@ -900,22 +907,36 @@ def refresh(body: RefreshIn, request: Request):
     # Deliberately NOT blocked by the address block: a refresh token has 256 random bits (nothing to
     # guess), and phones that share an address with someone who mistyped must keep their session.
     token_hash = _sha256(body.refresh_token)
+    reused = None
     with db.connect() as con:
         now = time.time()
-        row = con.execute("SELECT user_id, expires_at FROM refresh_tokens WHERE token_hash=?",
-                          (token_hash,)).fetchone()
+        row = con.execute("SELECT user_id, expires_at, family, rotated_at, session_start "
+                          "FROM refresh_tokens WHERE token_hash=?", (token_hash,)).fetchone()
         if not row or row["expires_at"] < now:
             raise HTTPException(401, "Session expired")
         # The app refreshes about every 30 minutes. A client doing it in a loop would push other phones'
         # tokens out of the user's 20 slots, so this is limited per user (a wrong token never gets here).
         if not refresh_limiter.allow(row["user_id"]):
             raise HTTPException(429, "Too many refreshes. Wait a moment")
-        # Rotate: the used token stays valid for REFRESH_GRACE_SEC more seconds only, so that a phone
-        # whose answer got lost on a weak connection can ask again instead of being signed out.
-        if con.execute("UPDATE refresh_tokens SET expires_at=? WHERE token_hash=?",
-                       (min(row["expires_at"], int(now) + REFRESH_GRACE_SEC), token_hash)).rowcount != 1:
-            raise HTTPException(401, "Session expired")
-        tokens = issue_tokens(con, row["user_id"])
+        if row["rotated_at"] and now - row["rotated_at"] > REFRESH_GRACE_SEC:
+            # A token that was already used up is being used again, after the short grace period. Either a
+            # copy was taken, or this phone is replaying an old one: end this chain. The thief and the phone
+            # both lose it (the owner just signs in again); other phones' chains are not touched.
+            db.drop_family(con, row["family"])
+            who = con.execute("SELECT username FROM users WHERE id=?", (row["user_id"],)).fetchone()
+            reused = who["username"] if who else "?"
+        else:
+            # Rotate: the used token stays usable for REFRESH_GRACE_SEC more seconds, so that a phone whose
+            # answer got lost on a weak connection can ask again instead of being signed out.
+            if not row["rotated_at"] and con.execute(
+                    "UPDATE refresh_tokens SET rotated_at=? WHERE token_hash=? AND rotated_at=0",
+                    (int(now), token_hash)).rowcount != 1:
+                raise HTTPException(401, "Session expired")
+            tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
+                                  row["session_start"] or int(now))
+    if reused is not None:      # (the deletion above is committed by leaving the block normally)
+        audit(reused, "token_reuse")
+        raise HTTPException(401, "Session expired")
     note_known_address(client_ip(request))
     return tokens
 
@@ -924,17 +945,16 @@ def refresh(body: RefreshIn, request: Request):
 def logout(body: LogoutIn):
     th = _sha256(body.refresh_token)
     with db.connect() as con:
-        row = con.execute("SELECT user_id FROM refresh_tokens WHERE token_hash=?", (th,)).fetchone()
+        row = con.execute("SELECT user_id, family FROM refresh_tokens WHERE token_hash=?", (th,)).fetchone()
         if row and body.push_token:
             # Signing out also stops this phone's notifications, even if the earlier
             # "unregister" call could not get through.
             db.remove_push_token(con, body.push_token, row["user_id"])
+        # The whole chain ends, including the copy of this token that a rotation left in its grace period
+        # (or a copy of the old one could still open a new session after "sign out").
         con.execute("DELETE FROM refresh_tokens WHERE token_hash=?", (th,))
-        if row:
-            # A token that was just rotated stays valid for REFRESH_GRACE_SEC: end those too, or a copy
-            # of the old one could still open a new 30-day session after "sign out". (Other phones' tokens
-            # expire in 30 days, not seconds, so they are not touched.)
-            db.drop_rotated_tokens(con, row["user_id"], time.time(), REFRESH_GRACE_SEC + 5)
+        if row and row["family"]:
+            db.drop_family(con, row["family"])
     return Response(status_code=204)
 
 

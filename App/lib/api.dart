@@ -38,8 +38,18 @@ class Api {
 
   // ------------------------------------------------------------ session
   Future<void> load() async {
-    baseUrl = await _storage.read(key: 'baseUrl');
-    _refresh = await _storage.read(key: 'refresh');
+    try {
+      baseUrl = await _storage.read(key: 'baseUrl');
+      _refresh = await _storage.read(key: 'refresh');
+    } catch (_) {
+      // The phone's secure storage can become unreadable (lock-screen or keystore change). Start from the
+      // sign-in screen instead of failing at launch every time.
+      baseUrl = null;
+      _refresh = null;
+      try {
+        await _storage.deleteAll();
+      } catch (_) {}
+    }
     signedIn.value = baseUrl != null && _refresh != null;
   }
 

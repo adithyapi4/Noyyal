@@ -80,33 +80,36 @@ def cmd_set_password(a):
 
 
 def cmd_promote(a):
+    name = clean_username(a.username)
     db.init()
     with db.connect() as con:
-        uid = get_user(con, clean_username(a.username))["id"]
+        uid = get_user(con, name)["id"]
         con.execute("UPDATE users SET is_admin=1 WHERE id=?", (uid,))
-    log_cli("user_promoted", user=a.username)
+    log_cli("user_promoted", user=name)
     print("Done: now an admin.")
 
 
 def cmd_demote(a):
+    name = clean_username(a.username)
     db.init()
     with db.connect() as con:
-        user = get_user(con, clean_username(a.username))
+        user = get_user(con, name)
         if user["is_admin"] and db.count_admins(con) <= 1:
             sys.exit("Refusing: that is the only admin.")
         con.execute("UPDATE users SET is_admin=0 WHERE id=?", (user["id"],))
-    log_cli("user_demoted", user=a.username)
+    log_cli("user_demoted", user=name)
     print("Done: now a regular user.")
 
 
 def cmd_delete_user(a):
+    name = clean_username(a.username)
     db.init()
     with db.connect() as con:
-        user = get_user(con, clean_username(a.username))
+        user = get_user(con, name)
         if user["is_admin"] and db.count_admins(con) <= 1:
             sys.exit("Refusing: that is the only admin.")
         con.execute("DELETE FROM users WHERE id=?", (user["id"],))
-    log_cli("user_deleted", user=a.username)
+    log_cli("user_deleted", user=name)
     print("Deleted.")
 
 
@@ -126,23 +129,25 @@ def cmd_list(a):
 
 
 def cmd_grant(a):
+    name = clean_username(a.username)
     db.init()
     with db.connect() as con:
-        uid = get_user(con, clean_username(a.username))["id"]
+        uid = get_user(con, name)["id"]
         if not con.execute("SELECT 1 FROM devices WHERE id=?", (a.device_id,)).fetchone():
             sys.exit(f"No such system: {a.device_id}")
         con.execute("INSERT OR IGNORE INTO device_access(user_id, device_id) VALUES (?,?)",
                     (uid, a.device_id))
-    log_cli("user_access_changed", a.device_id, user=a.username, change="granted")
+    log_cli("user_access_changed", a.device_id, user=name, change="granted")
     print("Done.")
 
 
 def cmd_revoke(a):
+    name = clean_username(a.username)
     db.init()
     with db.connect() as con:
-        uid = get_user(con, clean_username(a.username))["id"]
+        uid = get_user(con, name)["id"]
         con.execute("DELETE FROM device_access WHERE user_id=? AND device_id=?", (uid, a.device_id))
-    log_cli("user_access_changed", a.device_id, user=a.username, change="revoked")
+    log_cli("user_access_changed", a.device_id, user=name, change="revoked")
     print("Done.")
 
 
@@ -210,8 +215,6 @@ def load_env(path="/etc/garden/backend.env"):
 def cmd_flash(a):
     """Push a new firmware to one controller over the LAN."""
     import flash
-    load_env()
-    db.DB_PATH = os.environ.get("GARDEN_DB", db.DB_PATH)       # the env file is read only now
     db.init()
     with db.connect() as con:
         row = con.execute("SELECT id, name FROM devices WHERE id=?", (a.device_id,)).fetchone()
@@ -294,6 +297,10 @@ def cmd_flash(a):
 
 
 def main():
+    # The same settings file as the service, for EVERY command: otherwise a GARDEN_DB set there would be
+    # ignored here, and create-user would write to the default database instead.
+    load_env()
+    db.DB_PATH = os.environ.get("GARDEN_DB", db.DB_PATH)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 

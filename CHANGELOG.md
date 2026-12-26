@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.47
+**Backend and documentation** (from the review of 1.0.46). No app change; the firmware changes only its version number.
+* **Test fix:** the 1.0.46 tests of the delete fix used a test double whose `retiring` set was a bare mock, so they could not work. The double now has a real set (and `retire_device` fills it). The product code was already correct.
+* **The activity log keeps its real history under a flood of commands.** `valve_command` lines are now limited to 120 an hour per system (Stops were already limited to one per 5 s). Past that the commands are still carried out; only the extra log lines are left out.
+* **Two Starts that cross are no longer shown as a failure.** If two people (or an API client) start the same system at nearly the same moment, the controller refuses the second ("already watering") and the app used to show that refusal for 10 minutes although the valve was open. It now shows "Confirmed by the controller: valve was already open."
+* **Docs:** docs/03 known limits say that a service on the same computer (FreePBX) that is taken over can reach loopback-only listeners, and what to do about it; docs/01 names `httpx2` as the alternative test client when the pinned Starlette asks for it.
+
 ## 1.0.46
 **Backend, firmware and documentation** (from the review of 1.0.45). No app change.
 * **Fixed: deleting an online system could bring its schedules back.** The delete sends the controller an empty configuration with the next version number and gives it 1.5 s to apply it. The controller then reports that higher version, which the backend's "the database was restored from a backup" healing took for a stale database: it raised the version and published the stored settings, schedules included, while the controller was still connected. The controller ended up with its old schedules and no server. A system that is being deleted is now left alone by the healing (it is released again if the delete fails). Water limits, the daily limit and any independent cutoff always bounded this.

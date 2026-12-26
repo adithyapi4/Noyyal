@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.46"
+#define FW_VERSION "1.0.47"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.

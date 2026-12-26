@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.46)
+# 4. API reference (Noyyal 1.0.47)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.46", "time_ok": true, "reported_at": 1790000000.5,
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.47", "time_ok": true, "reported_at": 1790000000.5,
     "relay_ops": 14, "reset_reason": "power_on"
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",

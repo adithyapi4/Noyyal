@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.46","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.47","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.46 to 1.0.47:** **backend only** (the firmware and the app only change their version number; there is nothing to flash or rebuild). Same steps as the next section below ("Updating from 1.0.45 to 1.0.46"), with the folder `Noyyal-1.0.47\Backend`. The health check should show `"version":"1.0.47"`.
 **Updating from 1.0.45 to 1.0.46 (the same steps work from any earlier 1.0.x backend, because every backend file is copied):** **backend, and a firmware flash for the save hardening.** No app rebuild. The backend part (deleting an online system no longer restores its schedules) matters most and can go first. The firmware part makes a failed save to flash visible and retried, and keeps a copy of the previous file; flash it when you are next at the controllers (docs/05 or docs/06), then run the two new checks in docs/08.
 1. Copy all the backend files (PowerShell on your PC; adjust the folder to where you unzipped):
    ```powershell
@@ -694,6 +695,9 @@ If Funnel stops working after a Tailscale update or reboot, run the first comman
 ## Known limits
 
 Things that were looked at, understood and deliberately left as they are, with the reason. None of them needs action; they are written down so that nobody has to rediscover them.
+
+**Other services on the same computer**
+* **Loopback-only is not a wall against a compromised local service.** The backend (port 8765) and the broker's local listener only accept connections from the same computer, so nothing outside can reach them directly, but a service on that computer that gets taken over can. FreePBX (a large, frequently attacked web application) is the realistic example. Keep FreePBX's web and SIP ports off the public internet (or in a container or on another machine), keep it updated, and treat the garden backend as only as safe as the rest of that server. The sign-in brakes, the admin confirmation and the controller's own limits still apply to anything that reaches the API.
 
 **Watering safety**
 * **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.

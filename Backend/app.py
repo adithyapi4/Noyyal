@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.46"
+VERSION = "1.0.47"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -667,6 +667,26 @@ bridge.on_report = _on_report
 bridge.on_forget = notifier.forget
 bridge.on_ack = _audit_ack
 _fw_audited = {}    # system id -> when the activity log last got a "firmware changed" line for it
+
+
+VALVE_AUDIT_PER_HOUR = 120      # activity-log lines for valve commands, per system per hour
+_valve_audited = {}             # system id -> (start of the hour window, lines written in it)
+
+
+def _valve_audit_allowed(dev):
+    """A looping client may not push real history out of the log: past this many lines an hour for one system
+    the commands are still carried out, only the extra log lines are left out."""
+    now = time.monotonic()
+    start, n = _valve_audited.get(dev, (now, 0))
+    if now - start >= 3600:
+        start, n = now, 0
+    if n >= VALVE_AUDIT_PER_HOUR:
+        return False
+    if len(_valve_audited) > 2000:
+        _valve_audited.clear()
+        start, n = now, 0
+    _valve_audited[dev] = (start, n + 1)
+    return True
 
 
 def _audit_firmware(dev, old, new):
@@ -1322,8 +1342,9 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
             if len(_stop_audited) > 2000:
                 _stop_audited.clear()
             _stop_audited[dev_id] = time.monotonic()
-        audit(user["username"], "valve_command", dev_id, command_id=cid,
-              op=body.action, duration=duration)
+        if _valve_audit_allowed(dev_id):
+            audit(user["username"], "valve_command", dev_id, command_id=cid,
+                  op=body.action, duration=duration)
     if not bridge.send_command(dev_id, payload):
         bridge.drop_command(dev_id, cid)
         _audit_ack(dev_id, {"id": cid, "ok": False, "reason": "not_sent"})

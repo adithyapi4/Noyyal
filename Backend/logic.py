@@ -524,6 +524,10 @@ def command_view(entry, now):
             msg = "No answer from the controller. The command may not have been carried out."
         else:
             status, msg = "sent", "Sent. Waiting for the controller to confirm…"
+    elif not entry["ok"] and entry["action"] == "on" and entry.get("reason") == "already_on":
+        # Two Starts crossed (two people, or an API client): the first one worked, so this is not a failure.
+        status = "confirmed"
+        msg = "Confirmed by the controller: valve was already open."
     elif entry["ok"]:
         status = "confirmed"
         if entry["action"] == "on":

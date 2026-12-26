@@ -2006,5 +2006,33 @@ class Round33Tests(unittest.TestCase):
         self.assertIn("Deleting an online system wipes its schedules", checks)
 
 
+class Round34Tests(unittest.TestCase):
+    def test_a_crossed_second_start_is_shown_as_confirmed(self):
+        e = {"id": "a", "action": "on", "sent_at": 100.0, "ok": False, "reason": "already_on"}
+        v = logic.command_view(e, 101.0)
+        self.assertEqual(v["status"], "confirmed")
+        self.assertIn("already open", v["message"])
+
+    def test_other_refusals_stay_refusals(self):
+        for reason in ("expired", "daily_limit", "valve_on", "bad"):
+            e = {"id": "a", "action": "on", "sent_at": 100.0, "ok": False, "reason": reason}
+            self.assertEqual(logic.command_view(e, 101.0)["status"], "rejected")
+
+    def test_valve_audit_cap_source_and_limit(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("_valve_audit_allowed(dev_id)", src)
+        self.assertIn("VALVE_AUDIT_PER_HOUR = 120", src)
+
+    def test_fake_bridge_has_a_real_retiring_set(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_api.py")
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("b.retiring = set()", src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,8 @@ def _fake_bridge():
     b.connected.return_value = True
     b.actor_of.return_value = None
     b.latest_command.return_value = None
+    b.retiring = set()                                   # the real one is a set; a bare mock would ignore add()
+    b.retire_device.side_effect = lambda row: b.retiring.add(row["id"])
     return b
 
 

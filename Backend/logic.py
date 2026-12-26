@@ -83,6 +83,10 @@ def check_password_policy(password, username=None):
     """Raise ValueError (a message that is safe to show) if a NEW password is too guessable.
     The length rule is enforced separately (MIN_PASSWORD_LEN)."""
     pw = str(password)
+    try:
+        pw.encode("utf-8")
+    except UnicodeEncodeError:       # e.g. a lone surrogate: cannot be stored, and must not become a 500
+        raise ValueError("The password contains a character that cannot be used")
     if len(pw) < MIN_PASSWORD_LEN:
         raise ValueError(f"The password must be at least {MIN_PASSWORD_LEN} characters")
     low = pw.lower()

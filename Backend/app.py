@@ -35,7 +35,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.16"
+VERSION = "1.0.17"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -559,6 +559,9 @@ def publish_latest(dev_id):
         return row
 
 
+_heal_checked = {}      # system id -> when its reported version was last compared with the database
+
+
 def _heal_config_version(dev, state):
     """A controller that runs a configuration NEWER than the database knows (the database was restored
     from a backup): move the version past it and publish the stored settings again, so the controller
@@ -570,6 +573,14 @@ def _heal_config_version(dev, state):
         if (not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32 - 1
                 or v > time.time() + 86400):
             return
+        # A controller reports every few seconds; someone holding one controller's password could send
+        # these in a flood. Compare with the database at most once every 5 s per system.
+        now = time.monotonic()
+        if now - _heal_checked.get(dev, -10) < 5:
+            return
+        if len(_heal_checked) > 2000:
+            _heal_checked.clear()
+        _heal_checked[dev] = now
         with db.connect() as con:                  # a plain read first: no write lock on every report
             row = con.execute("SELECT cfg_ver FROM devices WHERE id=?", (dev,)).fetchone()
         if not row or v <= row["cfg_ver"]:
@@ -934,7 +945,12 @@ def refresh(body: RefreshIn, request: Request):
             if not row["rotated_at"] and con.execute(
                     "UPDATE refresh_tokens SET rotated_at=? WHERE token_hash=? AND rotated_at=0",
                     (int(now), token_hash)).rowcount != 1:
-                raise HTTPException(401, "Session expired")
+                # Another request with the same token won the race a moment ago. That is exactly what the
+                # grace period is for: carry on if it was rotated just now, otherwise the token is gone.
+                again = con.execute("SELECT rotated_at FROM refresh_tokens WHERE token_hash=?",
+                                    (token_hash,)).fetchone()
+                if not again or not again["rotated_at"] or now - again["rotated_at"] > REFRESH_GRACE_SEC:
+                    raise HTTPException(401, "Session expired")
             tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
                                   row["session_start"] or int(now))
     if reused is not None:      # (the deletion above is committed by leaving the block normally)

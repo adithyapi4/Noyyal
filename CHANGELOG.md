@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.17
+Small fixes from the sixteenth review. **Backend only** (`app.py`, `logic.py`); app and firmware unchanged apart from the version number. None of this was urgent.
+* **Two refreshes with the same token at the same moment** no longer sign the phone out: the loser of the race now notices the token was rotated just now and carries on (the 30-second grace period was meant for exactly this). Test: two threads, six trials (it fails without the fix).
+* **A password containing a lone surrogate character** (not typeable on a keyboard, but accepted by the JSON parser) is now refused with a message instead of an error 500.
+* **A flood of status messages from one controller** (someone holding a controller's password) now causes at most one database comparison per 5 seconds per system, instead of one per message.
+* **Docs:** the README and docs/03 no longer say Stop shares the 30-a-minute budget; docs/02 no longer demands "No issues found" from `flutter analyze` (info lines are normal with new Flutter versions).
+* Looked at and left alone, by choice: forwarded-header trust on localhost (needs a compromised local process), unpinned `requirements.txt` (your server is pinned by `garden-make-lock`), runs under 10 s refused near the daily limit, stale cached admin flag in the app.
+
 ## 1.0.16
 Found during the first real deployment. **Only `deploy/garden-backend.service` changes** (plus docs and a test); nothing else is touched.
 * **Adding a system failed with "Could not update broker credentials".** The service file set several systemd hardening options (`LockPersonality`, `RestrictRealtime`, `RestrictAddressFamilies`, `SystemCallArchitectures`, `ProtectKernelModules`, `ProtectClock`, ...). These are built on seccomp, so systemd silently turned on "no new privileges", and `sudo` (used for the broker helper) refuses to run with that flag. My comment in the file claimed they worked together with the helper; that was wrong. The unit now keeps only `PrivateTmp`, `ProtectHome` and `ProtectControlGroups`. A test fails if any option that blocks `sudo` is added, and docs/01, docs/03 and docs/08 check `NoNewPrivs: 0`.

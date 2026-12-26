@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.16+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.17+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -165,7 +165,7 @@ In the existing `buildTypes { release { ... } }` change the signing line to `sig
 ```powershell
 flutter clean
 flutter pub get
-flutter analyze                  # must say "No issues found"; if it lists errors, send them to me before you build
+flutter analyze                  # "info" lines (deprecations, style hints) are fine; send me any "error" or "warning" before you build
 flutter build apk --release
 ```
 

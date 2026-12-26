@@ -661,6 +661,13 @@ class Round10Tests(unittest.TestCase):
         self.assertGreater(accepted, 200)
 
 
+class Round14Tests(unittest.TestCase):
+    def test_password_policy_rejects_characters_that_cannot_be_stored(self):
+        with self.assertRaises(ValueError):
+            logic.check_password_policy("\ud800garden-Wat3r-fall-77", "bob")
+        logic.check_password_policy("garden-Wat3r-fall-77 \u00e9\u4e2d", "bob")      # real Unicode is fine
+
+
 class ServiceUnitTests(unittest.TestCase):
     def test_service_unit_has_nothing_that_blocks_sudo(self):
         """These systemd options make "no new privileges" apply, and then sudo (the broker helper) fails."""

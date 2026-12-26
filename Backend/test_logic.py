@@ -339,17 +339,21 @@ class DailyLimitTests(unittest.TestCase):
                 logic.validate_config(900, 330, [], bad)
 
     def test_schedules_must_fit_in_the_day(self):
-        three = [sched(h=6, dur=900), sched(h=12, dur=900), sched(h=18, dur=900)]   # 2700 s a day
-        logic.validate_config(900, 330, three, 2700)
+        # The controller counts every run that ended in the last 24 h at full length. Repeated daily, a
+        # plan therefore needs its daily total (2700 s) plus its longest run (900 s) as the limit.
+        three = [sched(h=6, dur=900), sched(h=12, dur=900), sched(h=18, dur=900)]
+        logic.validate_config(900, 330, three, 3600)
         with self.assertRaises(ValueError) as cm:
-            logic.validate_config(900, 330, three, 2699)
-        self.assertIn("2700", str(cm.exception))
+            logic.validate_config(900, 330, three, 3599)
+        self.assertIn("3600", str(cm.exception))
 
     def test_only_enabled_schedules_on_the_same_day_add_up(self):
         a = sched(days=0b0000001, dur=900)       # Sunday only
         b = sched(days=0b0000010, dur=900)       # Monday only
         c = sched(days=0b0000010, dur=900, en=False)
-        logic.validate_config(900, 330, [a, b, c], 900)   # no day has more than 900 s
+        logic.validate_config(900, 330, [a, b, c], 1800)   # Sunday's run still counts at Monday's start; c is off
+        with self.assertRaises(ValueError):
+            logic.validate_config(900, 330, [a, b, c], 1799)
 
     def test_status_reports_what_is_left_today(self):
         st = logic.sanitize_state({"valve": "off", "dailyLeftSec": 7200})
@@ -598,17 +602,79 @@ class Round9Tests(unittest.TestCase):
 
     def test_normal_plans_are_accepted(self):
         every = 127
-        self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600), self.sched(every, 18, 0, 3600)])
-        self.check([self.sched(every, 6, 0, 3600), self.sched(every, 18, 0, 7200)])           # exactly 3 h a day
-        with self.assertRaises(ValueError):
+        self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600), self.sched(every, 18, 0, 3600)],
+                   cap=4 * 3600)
+        self.check([self.sched(every, 6, 0, 900), self.sched(every, 12, 0, 900), self.sched(every, 18, 0, 900)])   # default plan size
+        with self.assertRaises(ValueError):       # 3 h a day plus the longest run does not fit in 3 h
             self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600),
-                        self.sched(every, 18, 0, 3600), self.sched(every, 20, 0, 600)])        # 3 h 10 min in 24 h
+                        self.sched(every, 18, 0, 3600), self.sched(every, 20, 0, 600)])
 
     def test_ids_must_match_completely(self):
         self.assertIsNone(logic.DEVICE_ID_RE.fullmatch("g1234abcd\n"))
         self.assertIsNone(logic.USERNAME_RE.fullmatch("alice\n"))
         self.assertIsNone(logic.COMMAND_ID_RE.fullmatch("a1b2c3d4\n"))
         self.assertIsNotNone(logic.DEVICE_ID_RE.fullmatch("g1234abcd"))
+
+
+class Round10Tests(unittest.TestCase):
+    """The validator must accept only plans the controller runs in full (it trims a run to what is left of
+    the 24-hour budget at its start, counting runs that ended in the 24 hours before)."""
+
+    @staticmethod
+    def simulate(schedules, cap, weeks=3):
+        week = 7 * 86400
+        runs = sorted((w * 86400 + c["h"] * 3600 + c["m"] * 60 + k * week, c["dur"])
+                      for c in schedules if c["en"] for w in range(7) if c["days"] >> w & 1
+                      for k in range(weeks))
+        done, short = [], 0
+        for start, dur in runs:
+            used = sum(d for s, d in done if start - 86400 < s + d <= start)
+            got = min(dur, max(0, cap - used))
+            if got < dur:
+                short += 1
+            if got > 0:
+                done.append((start, got))
+        return short
+
+    def test_one_run_as_long_as_the_whole_limit_every_day_is_refused(self):
+        # the reviewer's repro: the firmware skipped every other day
+        s = [{"en": True, "days": 127, "h": 0, "m": 0, "dur": 3600}]
+        with self.assertRaises(ValueError):
+            logic.validate_config(3600, 330, s, 3600)
+        logic.validate_config(3600, 330, [dict(s[0], days=0b0101010)], 3600)     # every other day is fine
+
+    def test_whatever_the_validator_accepts_the_controller_runs_in_full(self):
+        import random
+        rnd = random.Random(10)
+        accepted = 0
+        for _ in range(1500):
+            cap = rnd.choice((1800, 3600, 7200, 10800))
+            sch = [{"en": rnd.random() < 0.9, "days": rnd.randint(1, 127), "h": rnd.randint(0, 23),
+                    "m": rnd.choice((0, 15, 30, 45)), "dur": rnd.choice((300, 900, 1800, 3600))}
+                   for _ in range(3)]
+            try:
+                logic.validate_config(3600, 330, sch, cap)
+            except ValueError:
+                continue
+            accepted += 1
+            self.assertEqual(self.simulate(sch, cap), 0, msg=(cap, sch))
+        self.assertGreater(accepted, 200)
+
+
+class VersionConsistency(unittest.TestCase):
+    def test_every_place_that_names_the_version_agrees(self):
+        import os
+        import re
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        want = open(os.path.join(root, "VERSION")).read().strip()
+        def has(path, pat):
+            return re.search(pat % re.escape(want), open(os.path.join(root, path)).read()) is not None
+        self.assertTrue(has("Backend/app.py", r'VERSION\s*=\s*"%s"'))
+        self.assertTrue(has("Firmware/garden_valve/garden_valve.ino", r'FW_VERSION\s+"%s"'))
+        self.assertTrue(has("README.md", r"# Noyyal %s"))
+        self.assertTrue(has("README.md", r"\n%s \(see `CHANGELOG"))
+        self.assertTrue(has("docs/02-Building-the-APK.md", r"%s\+1"))
+        self.assertTrue(has("CHANGELOG.md", r"## %s\n"))
 
 
 class PasswordHashUpgradeTests(unittest.TestCase):

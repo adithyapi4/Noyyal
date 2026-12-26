@@ -18,7 +18,9 @@ from typing import Literal
 
 import jwt
 import paho.mqtt.client as mqtt
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 import db
@@ -32,7 +34,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.9"
+VERSION = "1.0.10"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -252,12 +254,20 @@ class Bridge:
             log.error("MQTT connect failed: %s", reason_code)
             return
         log.info("MQTT connected")
-        rows = []
+        # Do NOT subscribe before the list of systems is known: with an empty list every controller
+        # message would be ignored. If the database cannot be read now, retry in the background
+        # (a paho callback must not block for long, and disconnect() would switch reconnecting off).
+        if not self._setup(client):
+            log.error("Could not read systems from the database; trying again every 5 s")
+            threading.Thread(target=self._setup_retry, args=(client,), daemon=True).start()
+
+    def _setup(self, client):
         try:
             with db.connect() as con:
                 rows = con.execute("SELECT * FROM devices").fetchall()
         except Exception:
             log.exception("Could not read systems from the database")
+            return False
         # Learn which systems exist BEFORE subscribing, so stale retained messages of
         # deleted systems are ignored instead of being remembered.
         with self.lock:
@@ -265,6 +275,13 @@ class Bridge:
         client.subscribe([("garden/+/state", 1), ("garden/+/online", 1), ("garden/+/ack", 1)])
         for row in rows:
             self.publish_config(row)
+        return True
+
+    def _setup_retry(self, client):
+        while client.is_connected():
+            time.sleep(5)
+            if not client.is_connected() or self._setup(client):
+                return
 
     def _on_message(self, client, userdata, msg):
         # paho's network thread has no handler of its own: an exception here would end it, and the
@@ -632,6 +649,15 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request, exc):
+    """FastAPI's own 422 answer echoes the rejected input back, and a lone surrogate in it (\\ud800 in a JSON
+    body) makes that crash with a 500. Say only where and why, never what was sent."""
+    problems = [{"loc": [str(p) for p in e.get("loc", ())], "msg": str(e.get("msg", "invalid"))}
+                for e in exc.errors()[:10]]
+    return JSONResponse(status_code=422, content={"detail": problems})
+
+
 # ------------------------------------------------------------------ models
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
@@ -691,6 +717,7 @@ class UserCreateIn(BaseModel):
 
 
 class PasswordResetIn(BaseModel):
+    admin_password: str = Field(min_length=1, max_length=256)     # the admin's OWN current password
     new_password: str = Field(min_length=logic.MIN_PASSWORD_LEN, max_length=256)
 
 
@@ -1216,7 +1243,27 @@ def set_user_devices(user_id: int, body: UserDevicesIn, admin=Depends(require_ad
 
 
 @app.put("/api/users/{user_id}/password", status_code=204)
-def reset_password(user_id: int, body: PasswordResetIn, admin=Depends(require_admin)):
+def reset_password(user_id: int, body: PasswordResetIn, request: Request, admin=Depends(require_admin)):
+    # A stolen 30-minute token must not turn into a permanent takeover: the admin proves it is them,
+    # through the same attempt limits as a password change. Your own password goes through /api/me/password.
+    if user_id == admin["id"]:
+        raise HTTPException(400, "Change your own password under Account, not here")
+    ip = client_ip(request)
+    refuse_if_blocked(ip)
+    ipk = reserve_ip(ip)
+    wait = pw_throttle.begin(admin["username"])
+    if wait:
+        ip_failed(ipk)
+        raise HTTPException(429, f"Too many attempts. Try again in {wait} seconds")
+    with db.connect() as con:
+        own = con.execute("SELECT pw_hash FROM users WHERE id=?", (admin["id"],)).fetchone()
+    if not check_password(body.admin_password, own["pw_hash"]):
+        pw_throttle.fail(admin["username"])
+        audit(admin["username"], "password_change_failed", ip=ip)
+        ip_failed(ipk)
+        raise HTTPException(403, "Your own password is wrong")
+    pw_throttle.success(admin["username"])
+    ip_ok(ipk)
     with db.connect() as con:
         target = _user_row(con, user_id)["username"]
         policy(body.new_password, target)
@@ -1230,8 +1277,8 @@ def reset_password(user_id: int, body: PasswordResetIn, admin=Depends(require_ad
 
 # ------------------------------------------------------------------- activity log
 @app.get("/api/audit")
-def activity_log(limit: int = 100, before: int | None = None, device_id: str | None = None,
-                 admin=Depends(require_admin)):
+def activity_log(limit: int = Query(100, ge=1, le=500), before: int | None = Query(None, ge=0, le=2 ** 62),
+                 device_id: str | None = Query(None, max_length=24), admin=Depends(require_admin)):
     """The permanent record of who did what (admins only), newest first."""
     now = time.time()
     with db.connect() as con:

@@ -49,6 +49,11 @@ class _HomeScreenState extends State<HomeScreen> {
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _error = e.message);
+    } catch (_) {
+      // e.g. an answer the app cannot read: show it like any other error instead of an unhandled one
+      // on every poll tick
+      if (!mounted) return;
+      setState(() => _error = 'Unexpected answer from the server');
     }
   }
 
@@ -69,10 +74,16 @@ class _HomeScreenState extends State<HomeScreen> {
       [
         const FieldSpec('Current password', obscure: true),
         const FieldSpec('New password', obscure: true, hint: 'At least 12 characters'),
+        const FieldSpec('New password again', obscure: true),
       ],
       ok: 'Change',
     );
     if (v == null) return;
+    if (v[1] != v[2]) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('The two new passwords are not the same')));
+      return;
+    }
     try {
       await Api.instance.changePassword(v[0], v[1]);
       if (mounted) {

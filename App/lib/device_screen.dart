@@ -66,6 +66,9 @@ class _DeviceScreenState extends State<DeviceScreen> {
         return;
       }
       setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Unexpected answer from the server');
     }
   }
 

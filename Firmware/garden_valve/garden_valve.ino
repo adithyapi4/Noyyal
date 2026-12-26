@@ -52,7 +52,11 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.9"
+#define FW_VERSION "1.0.10"
+
+// 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
+// 0 = internet NTP only (the default, works without any setup on the server).
+#define USE_SERVER_NTP 0
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -676,7 +680,15 @@ void setup() {
   startWifi(forcePortal);
   setupOta();
 
-  configTime(0, 0, "pool.ntp.org", "time.google.com");   // UTC; timezone offset applied in code
+  // UTC; the timezone offset is applied in code. With USE_SERVER_NTP the home server (the same address the
+  // controller already uses for MQTT) is asked first, so schedules still run after a power cut while the
+  // internet is down, and nobody outside the house can shift the clock. The internet servers stay as a
+  // fallback. The SNTP client keeps the pointer, so the name must live as long as the program: settings.server does.
+#if USE_SERVER_NTP
+  configTime(0, 0, settings.server, "pool.ntp.org", "time.google.com");
+#else
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+#endif
 
   tCmd    = String("garden/") + settings.devId + "/cmd";
   tCfg    = String("garden/") + settings.devId + "/config";

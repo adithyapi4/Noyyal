@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.9","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.10","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -100,7 +100,7 @@ These keep other users and programs on the same server (for example FreePBX) awa
    sudo mount -o remount /proc && sudo systemctl daemon-reload && sudo systemctl restart systemd-logind
    ```
    This is **recommended** if anything else on this server (for example FreePBX's web pages) could be misused to run commands, because
-   a password written to a command line is visible in `ps` (the update password no longer is: since 1.0.9 it is passed on standard input; only the broker password helper still has one for a few milliseconds when a system is created or its password rotated). After a reboot, check that FreePBX (`fwconsole`/its web page) still works. Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
+   a password written to a command line is visible in `ps` (the update password no longer is: since 1.0.9 it is passed on standard input; the broker password helper reads a new controller password from standard input too if your `mosquitto_passwd` has the `-i` option, and only otherwise falls back to `-b`, which shows it for a few milliseconds. Check with `mosquitto_passwd -h 2>&1 | grep -- -i`). After a reboot, check that FreePBX (`fwconsole`/its web page) still works. Root and members of `procview` still see everything. Undo: delete the `proc` line from `/etc/fstab` and the `hidepid.conf` file, then reboot.
 3. **Pin the library versions** (with checksums) once the install works, so a later `pip install` cannot change them by surprise.
    The checksums depend on your Python version and platform, so they cannot ship with the project: create them on the server (needs internet):
 
@@ -175,6 +175,8 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.9 to 1.0.10:** backend, `deploy/garden-broker-user` (copy it over `/usr/local/sbin/garden-broker-user`, as in the install steps), **controller firmware** and app change. Nothing in the database changes.
+Things to know: the app's "reset password" for another user now asks for **your own** password too (and refuses your own account: use Account, Change password); a saved schedule plan that your daily limit would cut short is refused, as before, but now also when it only fails at the start of a run (see "Daily water limit": a plan repeated daily needs its total plus its longest run); the optional clock setting above is off unless you turn it on.
 **Updating from 1.0.8 to 1.0.9:** backend, `deploy/garden-make-cert` (only used again if you renew the broker key) and **controller firmware** (1.0.9: stricter checks that `sign_key.h` and `server_key.h` really contain a key) change; the app changes slightly (longer time-out when changing a password of a system). Copy the files and restart.
 The database switches to write-ahead logging by itself at the first start (two extra files `garden.db-wal` and `garden.db-shm` appear next to it: back up with `sqlite3 .backup` as in this chapter, not by copying the single file). A saved schedule plan that would have been cut short by the controller (see "Maximum water per day") is accepted until you next change the settings, and is then refused with a message.
 **Updating from 1.0.7 to 1.0.8:** backend, **controller firmware** (1.0.8) and app change. Copy the files, install the new `deploy/garden-broker-user`, replace the sudoers line
@@ -220,10 +222,11 @@ noyyal-admin list                                       # is it still in the dat
 # if yes, delete it in the app (Admin, Systems). If the app cannot, remove it in the database:
 sudo -u garden sqlite3 /var/lib/garden/garden.db "PRAGMA foreign_keys=ON; DELETE FROM devices WHERE id='<id>';"
 sudo garden-broker-user del <id>                        # removes its broker login (restarts the broker)
-PW=$(sudo grep ^GARDEN_MQTT_PASS= /etc/garden/backend.env | cut -d= -f2)
+OPT=$(mktemp); chmod 600 "$OPT"                         # the password goes in a file, not on the command line
+printf -- '-u backend\n-P %s\n' "$(sudo grep ^GARDEN_MQTT_PASS= /etc/garden/backend.env | cut -d= -f2)" > "$OPT"
 for t in config state online ack cmd; do
-  mosquitto_pub -h 127.0.0.1 -p 1883 -u backend -P "$PW" -t "garden/<id>/$t" -r -n
-done                                                    # clears anything retained
+  mosquitto_pub -o "$OPT" -h 127.0.0.1 -p 1883 -t "garden/<id>/$t" -r -n
+done; rm -f "$OPT"                                      # clears anything retained
 sudo systemctl restart garden-backend                   # forget it in memory
 ```
 
@@ -242,13 +245,27 @@ spoofed time cannot give extra water. What it does at the limit:
 * A Start (or schedule) when nothing is left is refused: the app says "The daily water limit ... is used up"; the activity log shows the refusal.
 * A run that would go past the limit is shortened to what is left; a run that hits the limit stops ("Stopped: the daily water limit was reached").
 * The app shows `Per day 3 h (2 h left)` under the system.
-* Schedules must fit: the controller counts a **rolling** 24 hours, so every run plus the runs in the 24 hours before its end (across midnight and the end of the week) must stay within the limit. Example: with a 3 h limit, Monday 22:00 for 2 h plus Tuesday 20:00 for 2 h is refused, although each day alone is 2 h. The app tells you which run would be cut short.
+* Schedules must fit: the controller counts a **rolling** 24 hours, so every run plus the runs in the 24 hours before its end (across midnight and the end of the week) must stay within the limit. Example: with a 3 h limit, Monday 22:00 for 2 h plus Tuesday 20:00 for 2 h is refused, although each day alone is 2 h. The controller counts a run that ended in the last 24 hours at its full length, so a plan that repeats every day needs a limit of its daily total **plus its longest run** (three daily runs of 15 minutes need 1 h; the default 3 h leaves plenty). The app tells you which run would be cut short.
 * **A power cut or restart starts a fresh 24 hours** (the controller does not remember across power loss). This is a safety net against mistakes, not accounting.
 
 ## Time
 
 Schedules need the **controller's** clock, which it gets from internet time servers at power-on. The server's clock matters
 for command expiry (30 s): keep it synchronised: `timedatectl` should say `System clock synchronized: yes`.
+
+### Clock without internet (optional)
+After a power cut the router often comes back before the internet does, and a controller with no clock runs no schedules. You can let
+the controller ask **your server** for the time first (it asks the address you entered as "Server LAN IP" in its setup page), with the
+internet servers as a fallback. It also means nobody outside the house can shift the controller's clock.
+1. On the server: `sudo apt install chrony`. Add to `/etc/chrony/chrony.conf` (use your own LAN range):
+   ```
+   allow 192.168.1.0/24
+   local stratum 10
+   ```
+   then `sudo systemctl restart chrony`. UDP port 123 must be reachable from the controllers (the FreePBX firewall is off on this server). `local stratum 10` makes the server hand out its own clock when it has no internet; keep the server's clock right (battery-backed hardware clock) for that case.
+2. In `garden_valve.ino` change `#define USE_SERVER_NTP 0` to `1`, then flash the controller (the update procedure in docs/05, or USB).
+3. Check: after a controller starts, `sudo chronyc clients` lists its address. To test the fallback, stop chrony (`sudo systemctl stop chrony`) and power-cycle a controller: its clock should still be set within a minute or two from the internet.
+Leave it at `0` if you do not want a time service on the server: everything works as before, with internet time only.
 
 ## Tailscale Funnel
 

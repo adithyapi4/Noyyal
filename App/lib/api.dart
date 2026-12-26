@@ -251,8 +251,10 @@ class Api {
     await _send('PUT', '/api/users/$id/devices', body: {'device_ids': deviceIds});
   }
 
-  Future<void> resetUserPassword(int id, String newPassword) async {
-    await _send('PUT', '/api/users/$id/password', body: {'new_password': newPassword});
+  /// [adminPassword] is the signed-in admin's OWN password: a stolen session alone cannot take over an account.
+  Future<void> resetUserPassword(int id, String adminPassword, String newPassword) async {
+    await _send('PUT', '/api/users/$id/password',
+        body: {'admin_password': adminPassword, 'new_password': newPassword});
   }
 
   /// Changing your own password signs out your other devices; this one gets fresh tokens.

@@ -34,6 +34,9 @@ class Poller with WidgetsBindingObserver {
     _running = true;
     try {
       await onTick();
+    } catch (_) {
+      // A screen's own error handling covers the expected failures; anything else (an answer the app
+      // cannot read, say) must not escape from a timer as an unhandled error on every tick. The next tick tries again.
     } finally {
       _running = false;
     }

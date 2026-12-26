@@ -225,9 +225,10 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
                             f"Schedule {ia} ({ca['h']:02d}:{ca['m']:02d}, {ca['dur']} s) and schedule {ib} "
                             f"({cb['h']:02d}:{cb['m']:02d}, {cb['dur']} s) overlap. The controller waters one "
                             "run at a time, so the later one would be skipped. Start it after the earlier one ends.")
-    # The controller counts the water of any rolling 24 hours, not of a calendar day. So for every run
-    # of every schedule: the runs that ended in the 24 hours up to its end, itself included, must fit
-    # in the maximum water per 24 hours (weeks wrap). Otherwise the controller would cut that run short.
+    # The controller counts the water of any rolling 24 hours, not of a calendar day: when a run starts
+    # it counts every run that ENDED in the 24 hours before that moment, at full length, and trims the
+    # new run to what is left. So for every run: the other runs that ended in the 24 hours before its
+    # start, plus its own length, must fit in the maximum water per 24 hours (weeks wrap).
     week = 7 * 86400
     daynames = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
     runs = []                                    # (start second within the week, duration, schedule number)
@@ -237,14 +238,14 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
         for wday in range(7):
             if c["days"] & (1 << wday):
                 runs.append((wday * 86400 + (c["h"] * 60 + c["m"]) * 60, c["dur"], idx))
-    for start, dur, idx in runs:
-        end = start + dur
-        total = sum(d2 for s2, d2, _ in runs if (end - (s2 + d2)) % week < 86400)
+    for n, (start, dur, idx) in enumerate(runs):
+        total = dur + sum(d2 for m, (s2, d2, _) in enumerate(runs)
+                          if m != n and (start - (s2 + d2)) % week < 86400)
         if total > max_daily:
             day, rest = divmod(start, 86400)
             raise ValueError(
                 f"Schedule {idx} ({daynames[day]} {rest // 3600:02d}:{rest % 3600 // 60:02d}) would be cut short: "
-                f"the runs in the 24 hours up to its end add up to {total} s, more than the maximum water "
+                f"it and the runs that ended in the 24 hours before it add up to {total} s, more than the maximum water "
                 f"per 24 hours ({max_daily} s). Shorten a schedule or raise the daily limit")
     return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean, "max_daily_sec": max_daily}
 

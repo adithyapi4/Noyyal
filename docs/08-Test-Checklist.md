@@ -145,6 +145,9 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Create and delete a system on a slow connection: the app waits (up to 90 s) instead of saying "server did not answer".
 - [ ] Typing `NaN` or `Infinity` as a number in the settings dialog or the schedule editor shows the "enter a number" message instead of crashing.
 - [ ] After restarting the backend while a controller's valve was open and reported earlier, no "Finished (timer)" notification arrives.
+- [ ] Resetting another user's password in the app asks for your own password and the new one twice; a wrong own password is refused; resetting your own account there is refused.
+- [ ] With three daily runs of 1 h and a 3 h limit the app refuses the plan; with a 4 h limit it saves.
+- [ ] (only if you turned on `USE_SERVER_NTP`) `sudo chronyc clients` lists a controller after it starts; with chrony stopped the controller still gets its time from the internet.
 - [ ] Schedules Monday 22:00 for 2 h and Tuesday 20:00 for 2 h with a 3 h daily limit are refused with a message that names the Tuesday run.
 - [ ] After 5 wrong passwords from your phone's address (use a spare network), a phone that was already signed in from that address still works after its 30-minute token runs out; only signing in is refused.
 - [ ] Rotate a system's password on a slow connection: the app waits and shows the new password.

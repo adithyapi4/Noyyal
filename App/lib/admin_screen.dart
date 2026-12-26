@@ -267,13 +267,21 @@ class _UsersTabState extends State<_UsersTab> {
     final v = await askForm(
       context,
       'New password for ${u.username}',
-      [const FieldSpec('New password', obscure: true, hint: 'At least 12 characters')],
+      [
+        const FieldSpec('Your own password', obscure: true),
+        const FieldSpec('New password', obscure: true, hint: 'At least 12 characters'),
+        const FieldSpec('New password again', obscure: true),
+      ],
       ok: 'Change',
     );
     if (v == null) return;
+    if (v[1] != v[2]) {
+      _snack(context, 'The two new passwords are not the same');
+      return;
+    }
     setState(() => _busy = true);
     try {
-      await Api.instance.resetUserPassword(u.id, v[0]);
+      await Api.instance.resetUserPassword(u.id, v[0], v[1]);
       if (mounted) _snack(context, 'Password changed for ${u.username}');
     } on ApiException catch (e) {
       if (mounted) _snack(context, e.message);

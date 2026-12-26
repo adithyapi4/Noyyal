@@ -145,11 +145,29 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.c.post("/api/push-token", headers=h_alice, json={"token": tok}).status_code, 204)
         ha, _ = self.auth("admin")
         uid = [u["id"] for u in self.c.get("/api/users", headers=ha).json() if u["username"] == "alice"][0]
-        self.assertEqual(self.c.put(f"/api/users/{uid}/password", headers=ha, json={"new_password": NEW_PW}).status_code, 204)
+        self.assertEqual(self.c.put(f"/api/users/{uid}/password", headers=ha, json={"admin_password": PW, "new_password": NEW_PW}).status_code, 204)
         self.assertEqual(self.c.get("/api/me", headers=h_alice).status_code, 401)
         self.assertEqual(self.c.post("/api/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code, 401)
         with db.connect() as con:
             self.assertEqual(con.execute("SELECT COUNT(*) FROM push_tokens").fetchone()[0], 0)
+
+    def test_admin_reset_needs_the_admins_own_password(self):
+        ha, _ = self.auth("admin")
+        users = {u["username"]: u["id"] for u in self.c.get("/api/users", headers=ha).json()}
+        url = f"/api/users/{users['alice']}/password"
+        self.assertEqual(self.c.put(url, headers=ha, json={"admin_password": "wrong wrong wrong", "new_password": NEW_PW}).status_code, 403)
+        self.assertEqual(self.c.put(url, headers=ha, json={"new_password": NEW_PW}).status_code, 422)
+        # nobody resets their own password here, not even with the right password
+        self.assertEqual(self.c.put(f"/api/users/{users['admin']}/password", headers=ha,
+                                    json={"admin_password": PW, "new_password": NEW_PW}).status_code, 400)
+
+    def test_bad_query_values_and_lone_surrogates_are_422_not_500(self):
+        ha, _ = self.auth("admin")
+        for q in ("before=99999999999999999999999", "limit=0", "limit=100000", "before=-1"):
+            self.assertEqual(self.c.get("/api/audit?" + q, headers=ha).status_code, 422, q)
+        r = self.c.post("/api/login", content=b'{"username": "\\ud800", "password": "x"}',
+                        headers={"Content-Type": "application/json"})
+        self.assertIn(r.status_code, (401, 403, 422, 429))       # anything but a crash
 
     # ----------------------------------------------------------- sessions
     def test_refresh_token_has_a_short_grace_period(self):

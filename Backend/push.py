@@ -188,7 +188,9 @@ class Notifier:
             events += self.tracker.tick()
             for ev in events:
                 try:
-                    if self.allow_event and not self.allow_event(ev["dev"]):
+                    # Only starts are limited: a stop is bounded by the starts, and dropping one would
+                    # leave a "started" with no "stopped".
+                    if ev["event"] == "started" and self.allow_event and not self.allow_event(ev["dev"]):
                         log.warning("Too many watering events from %s: dropped one", ev["dev"])
                         continue
                     if self.on_event:

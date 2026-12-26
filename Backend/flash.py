@@ -200,7 +200,9 @@ OTA_REFUSALS = {
     "no_time": "The controller's clock is not set yet. Wait a minute and try again.",
     "expired": "The command reached the controller too late. Try again.",
     "valve_on": "The valve is open. Stop the watering first, then flash.",
-    "bad": "The controller refused to open an update window (is its sign_key.h readable?).",
+    "no_key": "The controller could not read its sign_key.h, so it refuses every network update. Flash it over USB (docs/06) with the right sign_key.h.",
+    "restarting": "The controller had already used an update window since it started, so it is restarting to clear it. Wait about a minute, then run the flash again.",
+    "bad": "The controller refused to open an update window.",
 }
 
 

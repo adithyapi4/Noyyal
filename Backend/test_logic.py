@@ -885,6 +885,51 @@ class VersionConsistency(unittest.TestCase):
         self.assertTrue(has("CHANGELOG.md", r"## %s\n"))
 
 
+class Round14Tests(unittest.TestCase):
+    def _ino(self):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "Firmware", "garden_valve", "garden_valve.ino")
+        if not os.path.exists(path):
+            self.skipTest("the firmware folder is not here")
+        with open(path) as f:
+            return f.read()
+
+    def test_budget_storage_fits_the_first_64_rtc_words(self):
+        src = self._ino()
+        self.assertIn("const uint8_t MAX_RUNS = 29;", src)
+        self.assertIn("static_assert(sizeof(RtcBudget) <= 256", src)
+        self.assertNotIn("runs[32]", src)
+        self.assertNotIn("nRuns == 32", src)
+        self.assertIn("0x4E594C33", src)          # layout changed: the old saved copy must not be read
+        self.assertEqual(5 + 2 * 29, 63)           # words used: header 5 + 29 runs of 2 = 63 <= 64
+
+    def test_update_refusals_say_what_is_wrong(self):
+        import flash
+        for reason in ("no_key", "restarting", "bad", "valve_on", "no_time", "expired"):
+            self.assertIn(reason, flash.OTA_REFUSALS)
+            self.assertIn(reason, logic.REJECT_TEXT)
+        self.assertNotIn("sign_key.h readable", flash.OTA_REFUSALS["bad"])
+        src = self._ino()
+        self.assertIn('"no_key"', src)
+        self.assertIn('"restarting"', src)
+
+    def test_requirements_are_pinned(self):
+        import os
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "requirements.txt")) as f:
+            lines = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+        self.assertIn("fastapi==0.165.0", lines)
+        self.assertIn("starlette==1.10.0", lines)
+        for l in lines:
+            self.assertTrue("==" in l or "<" in l, l)       # every library has an upper limit
+
+    def test_stop_is_left_unchecked_on_purpose(self):
+        src = self._ino()
+        stop = src.split('} else if (!strcmp(c, "off")) {')[1].split('} else if (!strcmp(c, "status"))')[0]
+        self.assertNotIn("exp", stop)
+        self.assertNotIn("alreadySeen", stop)
+        self.assertNotIn("timeOk", stop)
+
+
 class Round13Tests(unittest.TestCase):
     def test_only_new_or_changed_interval_schedules_need_the_firmware_check(self):
         every2 = {"en": True, "days": 127, "h": 6, "m": 0, "dur": 300, "every": 2, "anchor": 20000}

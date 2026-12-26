@@ -110,7 +110,9 @@ Do one controller at a time and check it in the app before doing the next.
 | "The controller did not answer" | Offline, or its firmware is older than 1.0.2 (flash 1.0.2 over USB once) |
 | "The controller's clock is not set yet" | Wait a minute after power-on, then try again |
 | "The valve is open" | Stop the watering first |
-| "refused to open an update window" | `sign_key.h` in the running firmware could not be read; flash over USB |
+| "could not read its sign_key.h" (`no_key`) | `sign_key.h` in the running firmware could not be read; flash over USB |
+| "restarting to clear it" (`restarting`) | A window was already used since the controller started (only one per start-up). It restarts by itself: wait about a minute and run the flash again |
+| "refused to open an update window" (`bad`) | The password sent was not acceptable; run the flash again. If it repeats, flash over USB |
 | "has not reported its IP address" | It runs very old firmware; flash over USB once (docs/06) |
 | "not a private LAN address" | The controller must be on your home network |
 | "too big for network updates" | In the Arduino IDE set **Flash Size 4MB (FS:1MB OTA:~1019KB)**, export again |

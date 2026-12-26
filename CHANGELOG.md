@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.27
+**Backend and firmware** (from the review of 1.0.26). The app is unchanged.
+* **Pinned libraries.** `requirements.txt` now pins `fastapi==0.165.0` and `starlette==1.10.0` (the pair the server runs, and all tests pass on it) and bounds the others below the next major version. Before, only lower bounds were given, so a fresh install could pick a newer FastAPI/Starlette combination that was reported to fail on every request.
+* **Daily-budget storage kept out of the bootloader's area** (firmware). It keeps 29 runs (was 32), so it fits in the first 64 words of RTC memory, and a compile-time check (`static_assert`) keeps it so. The saved layout changed, so the first restart after this update ignores the old copy once.
+* **Clearer refusals for a network update** (firmware and backend). `no_key` (sign_key.h unreadable: flash over USB) and `restarting` (a window was already used since start-up; wait a minute) replace one vague `bad` that always blamed sign_key.h.
+* **Stop stays unchecked, on purpose.** Stop carries no expiry or duplicate-id check on the controller: it must work almost every time, and the only cost of a stale Stop is a run cut short. Written down in README (known limits) so nobody "fixes" it.
+* Looked at and left alone: deleted system with an offline controller, address block on a shared carrier IP, the 8883 listener binding (docs step 3b), X-Forwarded-For from local processes, timezone change vs anchor (the app cannot change the timezone), the TLS connect blocking for a few seconds.
+* Tests: the pinned lines, the refusal texts, the 29-run limit and the size check.
+
 ## 1.0.26
 **Backend and app** (from the review of 1.0.25); the firmware only has a new version number.
 * **Changing your password now also removes your push tokens.** Before, it signed your other phones out but left their notification registrations, so a stolen phone kept getting "started by <user>" notices. The app registers the phone you changed the password on again straight away.

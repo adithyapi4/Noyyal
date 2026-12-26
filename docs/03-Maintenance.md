@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.26","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.27","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -176,6 +176,25 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.26 to 1.0.27:** **backend and firmware** (the app is unchanged).
+1. Backend: copy the files, restart and run the tests:
+   ```bash
+   scp Backend/flash.py Backend/logic.py Backend/app.py Backend/requirements.txt Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10
+   sudo systemctl stop garden-backend
+   sudo cp /tmp/flash.py /tmp/logic.py /tmp/app.py /tmp/requirements.txt /tmp/test_*.py /opt/garden-backend/
+   sudo chown root:root /opt/garden-backend/*.py /opt/garden-backend/requirements.txt
+   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.27"
+   ```
+   `requirements.txt` now pins `fastapi==0.165.0` and `starlette==1.10.0`, the pair your server runs and passes the tests on. **Do not reinstall the libraries on this server**: it already has them. The file only matters when you build a new server: install from it, run the tests, then `sudo /opt/garden-backend/deploy/garden-make-lock`. Keep a copy of your working set too: `sudo /opt/garden-backend/venv/bin/pip freeze > ~/requirements-working.txt`.
+2. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (EDIT THESE block: D5 / LOW / float-off 1 / portal D6), then `noyyal-admin flash <id> /tmp/<file>.bin`. The previous firmware cannot give the new, clearer refusal messages, but it accepts this update as usual. The first restart ignores the old saved daily budget once (its layout changed), so it starts counting from zero.
+3. Check the daily budget survives an update (once, to settle a doubt about the bootloader's memory):
+   * Start a 1-minute manual run and let it finish; note "water left today" in the app.
+   * Flash the same firmware again over the network, wait for it to come back online.
+   * "Water left today" must show the same value (less nothing, plus nothing): the 1 minute is still counted. If it shows the full amount again, tell me.
+4. Check the messages: flash twice in a row without waiting. The second must say it is restarting to clear the old window (not "is sign_key.h readable?").
+
 **Updating from 1.0.25 to 1.0.26:** **backend and app**; the firmware only gets a new version number (optional).
 1. Backend: copy these files to the server (the tests too, so the server's test run matches), then restart:
    ```bash

@@ -1,4 +1,7 @@
-fastapi>=0.115.6
-uvicorn>=0.30
-paho-mqtt>=2.1
-PyJWT[crypto]>=2.10.1
+# Pinned to the combination the test suite passes on (a newer FastAPI/Starlette pair can break every request).
+# To move to newer versions: test them on a copy first (docs/03), then change the numbers here.
+fastapi==0.165.0
+starlette==1.10.0
+uvicorn>=0.30,<1
+paho-mqtt>=2.1,<3
+PyJWT[crypto]>=2.10.1,<3

@@ -55,7 +55,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.26"
+#define FW_VERSION "1.0.27"
 
 // 1 = ask the home server for the time first (it must run an NTP service: docs/03, "Clock without internet").
 // 0 = internet NTP only (the default, works without any setup on the server).
@@ -181,18 +181,22 @@ uint32_t uptimeSec() {                       // seconds of running time, survive
 }
 
 struct Run { uint32_t endS; uint32_t dur; };  // a finished run: when it ended (uptime s) and how long it lasted
-Run     runs[32];
+const uint8_t MAX_RUNS = 29;                 // runs kept for the daily budget (more than any schedule makes in 24 h)
+Run     runs[MAX_RUNS];
 uint8_t nRuns = 0;
 
 // ---- the daily budget survives a software reset -------------------------------------------
 // The ESP8266 keeps its RTC user memory through crashes, watchdog resets, the reset button and update
 // reboots (not through a power cut). Without this a crash or brownout loop started every boot with an
 // empty budget. Time while the board is down counts as zero, so the budget is never too generous.
-const uint32_t RTC_MAGIC = 0x4E594C32;       // "NYL2"
+const uint32_t RTC_MAGIC = 0x4E594C33;       // "NYL3" (the layout changed in 1.0.27: an older copy is ignored once)
 const uint32_t RTC_BLOCK = 0;                // first 4-byte block of the user area (it has 128)
 uint32_t pendingSec = 0;                     // > 0 while the valve is open: the planned length of that run
 
-struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[32]; };
+struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[MAX_RUNS]; };
+// The update bootloader (eboot) keeps its command in the upper part of the RTC user area. Staying within the first
+// 64 words (256 bytes) keeps this budget clear of it.
+static_assert(sizeof(RtcBudget) <= 256, "RtcBudget must stay within the first 64 RTC words");
 
 // (No custom type in the signature: the Arduino IDE puts the prototypes of all functions above every struct.)
 uint32_t rtcCrc(const uint8_t *p, size_t n) {
@@ -223,7 +227,7 @@ void recordRun(uint32_t dur) {
   for (uint8_t i = 0; i < nRuns; i++)
     if (nowS - runs[i].endS < DAILY_WINDOW_SEC) runs[k++] = runs[i];
   nRuns = k;
-  if (nRuns == 32) {                         // full: merge the two oldest (counts a little too much, never too little)
+  if (nRuns == MAX_RUNS) {                         // full: merge the two oldest (counts a little too much, never too little)
     runs[1].dur += runs[0].dur;
     for (uint8_t i = 1; i < nRuns; i++) runs[i - 1] = runs[i];
     nRuns--;
@@ -235,7 +239,7 @@ void recordRun(uint32_t dur) {
 void budgetRestore() {
   RtcBudget b;
   if (!ESP.rtcUserMemoryRead(RTC_BLOCK, (uint32_t *)&b, sizeof(b))) return;
-  if (b.magic != RTC_MAGIC || b.crc != rtcCrc((const uint8_t *)&b + 8, sizeof(b) - 8) || b.n > 32 || b.pending > HARD_CEILING_SEC) return;
+  if (b.magic != RTC_MAGIC || b.crc != rtcCrc((const uint8_t *)&b + 8, sizeof(b) - 8) || b.n > MAX_RUNS || b.pending > HARD_CEILING_SEC) return;
   for (uint32_t i = 0; i < b.n; i++)
     if (b.runs[i].endS > b.base) return;                 // not something we wrote
   uptimeBase = b.base;                                   // carry on the same clock
@@ -449,6 +453,7 @@ void loadConfig() {
 // MQTT
 // ------------------------------------------------------------
 bool startOtaWindow(const char* password, uint32_t seconds);   // defined with the network-update code below
+extern bool otaKeyBroken, otaStarted;                          // defined there too
 
 // Tell the server what happened to a command (only when it carried an id).
 void publishAck(const char* id, const char* cmd, bool ok, const char* reason) {
@@ -543,8 +548,10 @@ void handleCmd(JsonDocument &d) {
     if (valveOn) { publishAck(id, c, false, "valve_on"); return; }
     if (win < 60) win = 60;
     if (win > 600) win = 600;
+    if (otaKeyBroken) { publishAck(id, c, false, "no_key"); return; }     // sign_key.h unreadable: USB only
+    bool used = otaStarted;                                              // a window was already used since start-up
     bool opened = startOtaWindow(pw, win);
-    publishAck(id, c, opened, opened ? "" : "bad");
+    publishAck(id, c, opened, opened ? "" : (used ? "restarting" : "bad"));
   } else if (!strcmp(c, "off")) {
     bool was = valveOn;
     if (valveOn) closeValve("manual_off");

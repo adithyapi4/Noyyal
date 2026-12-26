@@ -290,3 +290,9 @@ class TokenVersion(Base):
         c.row_factory = sqlite3.Row
         db.migrate(c)
         self.assertEqual(c.execute("SELECT token_ver FROM users").fetchone()[0], 0)
+
+
+class WriteAheadLog(Base):
+    def test_database_uses_wal(self):
+        with db.connect() as con:
+            self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")

@@ -8,6 +8,7 @@ import os
 import pathlib
 import secrets
 import struct
+import subprocess
 import time
 
 # The largest sketch an "OTA: ~1019KB" flash layout can take (the new image is written
@@ -166,18 +167,31 @@ def read_status(dev, host, port, user, password, wait_sec=6):
     return parse_status("\n".join(got))
 
 
-def build_command(python, espota, ip, password, firmware):
-    return [str(python), str(espota), "-i", ip, "-p", str(OTA_PORT), "-a", password,
-            "-f", str(firmware), "-t", "15", "-r"]
+# espota.py only accepts the update password as a command-line option (-a), and a command line can be read
+# by every local user with `ps`. So espota is started through this small runner: the password arrives on
+# standard input, and the runner then calls espota.py in the same process with the options it expects.
+_RUNNER = (
+    "import sys, runpy\n"
+    "pw = sys.stdin.readline().rstrip('\\n')\n"
+    "espota, ip, port, fw = sys.argv[1:5]\n"
+    "sys.argv = [espota, '-i', ip, '-p', port, '-a', pw, '-f', fw, '-t', '15', '-r']\n"
+    "runpy.run_path(espota, run_name='__main__')\n"
+)
 
 
-def masked(cmd):
-    """The command for display, without the password."""
-    out, hide = [], False
-    for part in cmd:
-        out.append("********" if hide else part)
-        hide = part == "-a"
-    return " ".join(out)
+def build_command(python, espota, ip, firmware):
+    """The command to start (no password in it: see run_espota)."""
+    return [str(python), "-c", _RUNNER, str(espota), ip, str(OTA_PORT), str(firmware)]
+
+
+def run_espota(cmd, password):
+    """Run the update; the password goes in through standard input. Returns espota's exit code."""
+    return subprocess.run(cmd, input=password + "\n", text=True).returncode
+
+
+def describe(espota, ip, firmware):
+    """What is being run, for display (the password is never shown)."""
+    return f"python3 {espota} -i {ip} -p {OTA_PORT} -a ******** -f {firmware} -t 15 -r"
 
 
 # ------------------------------------------------------------ one-time update window

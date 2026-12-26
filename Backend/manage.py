@@ -31,7 +31,7 @@ def ask_password(username=None):
 
 def clean_username(name):
     name = name.strip().lower()
-    if not logic.USERNAME_RE.match(name):
+    if not logic.USERNAME_RE.fullmatch(name):
         sys.exit("Username must be 3-32 characters: a-z 0-9 . _ -")
     return name
 
@@ -74,6 +74,7 @@ def cmd_set_password(a):
         uid = get_user(con, name)["id"]
         con.execute("UPDATE users SET pw_hash=?, token_ver=token_ver+1 WHERE id=?", (logic.hash_password(pw), uid))
         con.execute("DELETE FROM refresh_tokens WHERE user_id=?", (uid,))   # sign out everywhere
+        db.remove_all_push_tokens(con, uid)                                  # and stop their notifications
     log_cli("user_password_reset", user=name)
     print(f"Password changed for {name}; all of their sessions have ended.")
 
@@ -210,6 +211,7 @@ def cmd_flash(a):
     """Push a new firmware to one controller over the LAN."""
     import flash
     load_env()
+    db.DB_PATH = os.environ.get("GARDEN_DB", db.DB_PATH)       # the env file is read only now
     db.init()
     with db.connect() as con:
         row = con.execute("SELECT id, name FROM devices WHERE id=?", (a.device_id,)).fetchone()
@@ -253,20 +255,19 @@ def cmd_flash(a):
         if current_fw:
             print(f"Running  : {current_fw}")
         if a.dry_run:
-            cmd = flash.build_command(sys.executable, espota, ip, "<one-time password>", a.firmware)
             print("Dry run. It would ask the controller to open a 5 minute update window with a one-time "
-                  "password, then run:\n  " + flash.masked(cmd))
+                  "password, then run:\n  " + flash.describe(espota, ip, a.firmware))
             return
         if not a.yes and input("Flash this controller now? The valve must be closed (the controller refuses an update while it is open). [y/N] ").strip().lower() != "y":
             sys.exit("Cancelled.")
         print("Asking the controller to open its update window...")
         ota_password = flash.new_ota_password()
         flash.open_ota_window(row["id"], *mqtt, ota_password)
-        cmd = flash.build_command(sys.executable, espota, ip, ota_password, a.firmware)
+        cmd = flash.build_command(sys.executable, espota, ip, a.firmware)
         print("Uploading, this takes about a minute...")
         audit_id = log_cli("firmware_flash", row["id"], result="failed",
                            file=os.path.basename(a.firmware), size=size, ip=ip, was=current_fw)
-        if subprocess.run(cmd).returncode != 0:
+        if flash.run_espota(cmd, ota_password) != 0:
             raise flash.FlashError("The upload failed. The most common cause is firmware signed with a different "
                                    "key than the sign_key.h inside the controller (it then rejects the update "
                                    "and keeps running the old version). Otherwise check that the controller is "

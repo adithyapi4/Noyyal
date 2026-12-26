@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.9
+Ninth round of review fixes: **backend, firmware (now 1.0.9) and app**. Upgrade steps: docs/03 ("Updating from 1.0.8 to 1.0.9"). You have not flashed a controller yet, so flash this build first.
+* **Refresh is no longer blocked by the address block.** After 5 wrong passwords from one address, phones that share it (a household, carrier NAT) kept getting 403 when their 30-minute token expired, even for Stop. Only signing in is blocked now; refresh tokens have 256 random bits, so there is nothing to guess.
+* **Schedule validation matches the controller:** the daily total is checked over a rolling 24 hours (across midnight and the end of the week), not per calendar weekday. Mon 22:00 for 2 h plus Tue 20:00 for 2 h with a 3 h limit used to save and then be cut short; it is now refused, naming the run.
+* **Rotating a system's password** waits up to 90 s in the app (like create and delete), so a slow broker restart no longer hides the new password.
+* **Database:** write-ahead logging (readers no longer wait for the writer); the config-version check no longer takes a write lock on every status report (a plain read first, the lock only when a controller reports a newer version). Restore steps in docs/03 mention the extra `-wal`/`-shm` files.
+* **Settings publish in order:** after a save the backend publishes the current stored row (under a small lock), so two saves at the same moment cannot leave an older retained config on the broker.
+* **`noyyal-admin`:** `set-password` also removes the user's push tokens (like the API reset). `flash` no longer puts the one-time update password on the `espota.py` command line (passed on standard input through a small runner; tested with a stand-in `espota.py`), and reads `GARDEN_DB` from the env file.
+* **Key checks:** `garden-make-cert` computes the public key outside the here-document, so an openssl failure stops the script instead of writing an empty `server_key.h`; the firmware asserts a realistic minimum length for `server_key.h` (150) and `sign_key.h` (200).
+* **Small:** `fullmatch` for the id and user-name patterns (a trailing newline no longer matches); docs/04 says 12 characters for passwords.
+* Not changed (by choice): `requirements.txt` keeps `>=`; the hash lock (`garden-make-lock`, docs/01) is the enforced route, because hashes depend on your Python and platform and cannot ship with the package.
+
 ## 1.0.8
 Eighth round of review fixes: **backend, firmware (now 1.0.8) and app**. Upgrade steps: docs/03 ("Updating from 1.0.7 to 1.0.8"). **Everyone signs in again once.** You have not flashed a controller yet, so flash this build first.
 * **Passwords:** minimum 12 characters, a list of common passwords (also with digits/symbols added at the ends) is refused, as are passwords containing the user name, repeating too few characters or simple sequences. The per-name sign-in brake is stricter: 10 failures per 15 minutes (about 960 guesses a day at most; `GARDEN_NAME_FAIL_MAX`). Refresh tokens last 30 days (renewed on use), not 90.

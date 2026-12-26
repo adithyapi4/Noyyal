@@ -13,6 +13,7 @@ Two protections work together (since Noyyal 1.0.2):
   shared OTA password any more, in the firmware or on the server.
 
 **One-time requirements**
+0. `noyyal-admin flash` passes the one-time update password to `espota.py` through standard input, not on a command line, so other users on the server cannot read it with `ps`.
 1. The controller already runs Noyyal 1.0.2 or newer firmware (with your `sign_key.h`) flashed over **USB** once (docs/06).
 2. The server has `espota.py` (A2 below).
 3. You made a signing key pair and keep `private.key` safe (A1).
@@ -121,7 +122,7 @@ Do one controller at a time and check it in the app before doing the next.
 ## E. Good habits and limits
 
 * Test a new build on a spare controller or with the valve disconnected first.
-* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.8.bin.signed`) so you can roll back.
+* Keep the `.bin.signed` of every version you flash (name it `garden_valve-1.0.9.bin.signed`) so you can roll back.
   There is **no rollback protection** in the firmware itself: anyone who has an old signed file and gets the update window opened could install it. The window only opens when the backend asks, so this needs the server too.
   The ESP8266 has no secure place to keep a "minimum version", so the practical protection is **key rotation** (below).
 * **Key rotation, when a release fixes a security hole:** make a second key pair (`openssl genrsa`, docs/07), put its public key in `sign_key.h` and build the

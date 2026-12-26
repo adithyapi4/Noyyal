@@ -163,7 +163,7 @@ def new_device_password() -> str:
 def parse_device_topic(topic: str):
     """'garden/g1234abcd/state' -> ('g1234abcd', 'state'); anything else -> None."""
     parts = topic.split("/")
-    if (len(parts) == 3 and parts[0] == "garden" and DEVICE_ID_RE.match(parts[1])
+    if (len(parts) == 3 and parts[0] == "garden" and DEVICE_ID_RE.fullmatch(parts[1])
             and parts[2] in ("state", "online", "ack")):
         return parts[1], parts[2]
     return None
@@ -225,12 +225,27 @@ def validate_config(max_run_sec, tz_min, schedules, max_daily_sec=DEFAULT_MAX_DA
                             f"Schedule {ia} ({ca['h']:02d}:{ca['m']:02d}, {ca['dur']} s) and schedule {ib} "
                             f"({cb['h']:02d}:{cb['m']:02d}, {cb['dur']} s) overlap. The controller waters one "
                             "run at a time, so the later one would be skipped. Start it after the earlier one ends.")
-    for wday, dayname in enumerate(("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
-                                    "Friday", "Saturday")):
-        total = sum(c["dur"] for c in clean if c["en"] and c["days"] & (1 << wday))
+    # The controller counts the water of any rolling 24 hours, not of a calendar day. So for every run
+    # of every schedule: the runs that ended in the 24 hours up to its end, itself included, must fit
+    # in the maximum water per 24 hours (weeks wrap). Otherwise the controller would cut that run short.
+    week = 7 * 86400
+    daynames = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+    runs = []                                    # (start second within the week, duration, schedule number)
+    for idx, c in enumerate(clean, 1):
+        if not c["en"]:
+            continue
+        for wday in range(7):
+            if c["days"] & (1 << wday):
+                runs.append((wday * 86400 + (c["h"] * 60 + c["m"]) * 60, c["dur"], idx))
+    for start, dur, idx in runs:
+        end = start + dur
+        total = sum(d2 for s2, d2, _ in runs if (end - (s2 + d2)) % week < 86400)
         if total > max_daily:
-            raise ValueError(f"The schedules add up to {total} s on {dayname}, more than the "
-                             f"maximum water per 24 hours ({max_daily} s)")
+            day, rest = divmod(start, 86400)
+            raise ValueError(
+                f"Schedule {idx} ({daynames[day]} {rest // 3600:02d}:{rest % 3600 // 60:02d}) would be cut short: "
+                f"the runs in the 24 hours up to its end add up to {total} s, more than the maximum water "
+                f"per 24 hours ({max_daily} s). Shorten a schedule or raise the daily limit")
     return {"max_run_sec": max_run, "tz_min": tz, "schedules": clean, "max_daily_sec": max_daily}
 
 
@@ -354,7 +369,7 @@ def sanitize_ack(raw):
     if not isinstance(raw, dict):
         return None
     cid, cmd, ok = raw.get("id"), raw.get("cmd"), raw.get("ok")
-    if not (isinstance(cid, str) and COMMAND_ID_RE.match(cid)) or cmd not in ("on", "off", "ota") \
+    if not (isinstance(cid, str) and COMMAND_ID_RE.fullmatch(cid)) or cmd not in ("on", "off", "ota") \
             or not isinstance(ok, bool):
         return None
     reason = raw.get("reason", "")

@@ -574,6 +574,43 @@ class Round8Tests(unittest.TestCase):
         self.assertEqual(logic.MIN_PASSWORD_LEN, 12)
 
 
+class Round9Tests(unittest.TestCase):
+    def sched(self, wdays, h, m, dur):
+        return {"en": True, "days": wdays, "h": h, "m": m, "dur": dur}
+
+    def check(self, schedules, cap=3 * 3600):
+        return logic.validate_config(7200, 330, schedules, cap)
+
+    def test_rolling_24_hours_across_two_calendar_days(self):
+        # Monday 22:00 for 2 h and Tuesday 20:00 for 2 h: each calendar day is within 3 h, but the
+        # 24 hours before the end of the Tuesday run hold 4 h, so the controller would cut it short.
+        mon, tue = 0b0000010, 0b0000100
+        with self.assertRaises(ValueError) as cm:
+            self.check([self.sched(mon, 22, 0, 7200), self.sched(tue, 20, 0, 7200)])
+        self.assertIn("Tuesday 20:00", str(cm.exception))
+        self.assertIn("cut short", str(cm.exception))
+        self.check([self.sched(mon, 22, 0, 7200), self.sched(tue, 20, 0, 7200)], cap=4 * 3600)
+
+    def test_rolling_window_wraps_the_week(self):
+        sat, sun = 0b1000000, 0b0000001
+        with self.assertRaises(ValueError):
+            self.check([self.sched(sat, 22, 0, 7200), self.sched(sun, 20, 0, 7200)])
+
+    def test_normal_plans_are_accepted(self):
+        every = 127
+        self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600), self.sched(every, 18, 0, 3600)])
+        self.check([self.sched(every, 6, 0, 3600), self.sched(every, 18, 0, 7200)])           # exactly 3 h a day
+        with self.assertRaises(ValueError):
+            self.check([self.sched(every, 6, 0, 3600), self.sched(every, 12, 0, 3600),
+                        self.sched(every, 18, 0, 3600), self.sched(every, 20, 0, 600)])        # 3 h 10 min in 24 h
+
+    def test_ids_must_match_completely(self):
+        self.assertIsNone(logic.DEVICE_ID_RE.fullmatch("g1234abcd\n"))
+        self.assertIsNone(logic.USERNAME_RE.fullmatch("alice\n"))
+        self.assertIsNone(logic.COMMAND_ID_RE.fullmatch("a1b2c3d4\n"))
+        self.assertIsNotNone(logic.DEVICE_ID_RE.fullmatch("g1234abcd"))
+
+
 class PasswordHashUpgradeTests(unittest.TestCase):
     def test_new_hash_uses_current_parameters(self):
         h = logic.hash_password("correct horse battery")

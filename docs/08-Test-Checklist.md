@@ -145,5 +145,10 @@ and the time; `noyyal-admin audit` and `sudo journalctl -u garden-backend -n 50`
 - [ ] Create and delete a system on a slow connection: the app waits (up to 90 s) instead of saying "server did not answer".
 - [ ] Typing `NaN` or `Infinity` as a number in the settings dialog or the schedule editor shows the "enter a number" message instead of crashing.
 - [ ] After restarting the backend while a controller's valve was open and reported earlier, no "Finished (timer)" notification arrives.
+- [ ] Schedules Monday 22:00 for 2 h and Tuesday 20:00 for 2 h with a 3 h daily limit are refused with a message that names the Tuesday run.
+- [ ] After 5 wrong passwords from your phone's address (use a spare network), a phone that was already signed in from that address still works after its 30-minute token runs out; only signing in is refused.
+- [ ] Rotate a system's password on a slow connection: the app waits and shows the new password.
+- [ ] While `noyyal-admin flash` uploads, `ps aux | grep espota` in a second window shows no password.
+- [ ] `garden-make-cert` with a damaged key file stops with an error message and writes no `server_key.h`.
 - [ ] Copying a new system's password: after a minute the clipboard no longer holds it (while the app is still open).
 - [ ] `adb shell dumpsys package com.example.noyyal | grep -i allowBackup` does not list `ALLOW_BACKUP` (or: Android Settings shows no cloud backup for the app).

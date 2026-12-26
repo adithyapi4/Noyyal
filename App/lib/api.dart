@@ -216,7 +216,8 @@ class Api {
   }
 
   Future<Credentials> rotateDevicePassword(String id) async {
-    final data = await _send('POST', '/api/devices/$id/rotate-password');
+    final data = await _send('POST', '/api/devices/$id/rotate-password',
+        timeout: const Duration(seconds: 90));
     return Credentials.fromJson(data as Map<String, dynamic>);
   }
 

@@ -1,4 +1,4 @@
-# 4. API reference (Noyyal 1.0.8)
+# 4. API reference (Noyyal 1.0.9)
 
 Base address: `https://<server>.<tailnet>.ts.net:8443` (or `http://127.0.0.1:8765` on the server).
 All bodies are JSON (`Content-Type: application/json`). Interactive docs are **off** by default
@@ -14,7 +14,7 @@ The access token lasts 30 minutes; the refresh token lasts 30 days from its last
 | Code | Meaning |
 |---|---|
 | 401 | Not signed in, wrong password, or session expired (refresh or sign in again) |
-| 403 | Not allowed for this user (admin-only action), or the caller's address is blocked |
+| 403 | Not allowed for this user (admin-only action), or the caller's address is blocked (this applies to signing in only; `/api/refresh` and calls with a valid token still work from a blocked address, so phones that share an address keep their session) |
 | 404 | No such system. A system you cannot see gives the same answer as one that does not exist |
 | 409 | Conflict: controller offline, or already watering; username taken |
 | 422 | Invalid value; the message says which (for field errors `detail` can be a list) |
@@ -47,7 +47,7 @@ bitmask: bit0 = Sunday ... bit6 = Saturday (127 = every day, 62 = Monday to Frid
   },
   "status": {
     "online": true, "valve": "off", "source": null, "remaining_sec": 0, "last": "timeout",
-    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.8", "time_ok": true, "reported_at": 1790000000.5
+    "config_applied": true, "daily_left_sec": 9000, "rssi": -58, "fw": "1.0.9", "time_ok": true, "reported_at": 1790000000.5
   },
   "command": { "id": "a1b2c3d4", "action": "on", "status": "confirmed",
                "message": "Confirmed by the controller: valve opened.", "at": 1790000000.1 }
@@ -92,7 +92,7 @@ system's `max_run_sec` (default duration when omitted: 600 s, or the maximum if 
 A 200 means "sent", not "done": watch `command.status`. If the controller's daily limit is used up it answers `rejected` (reason `daily_limit`).
 
 **Config rules.** `max_run_sec` 10 to 14400; `max_daily_sec` 60 to 86400 (default 10800 = 3 h); at most 3 schedules;
-the enabled schedules that fall on the same weekday must add up to no more than `max_daily_sec`; each `{"en","days","h","m","dur"}` with `dur` at most
+enabled schedules must not overlap, and for every run the runs that ended in the 24 hours up to its end (across midnight and the end of the week) must add up to no more than `max_daily_sec` (the controller counts a rolling 24 hours, so a calendar-day total is not enough); each `{"en","days","h","m","dur"}` with `dur` at most
 `max_run_sec`; an enabled schedule needs at least one day; `tz_min` -720 to 840 (India = 330). A `schedules` list replaces
 the whole list. Enabled schedules must not overlap (same start, or one still running when the next starts, also across midnight and the
 week end): 422 naming the two. Names are trimmed and cannot be empty or contain control characters. Every successful change raises `config.version`
@@ -104,7 +104,7 @@ opaque numbers. Reading, checking and writing happen in one database transaction
 | Call | Body | Returns |
 |---|---|---|
 | `GET /api/users` | | `[{"id","username","is_admin","device_ids":[...]}]` (admins show an empty list: they see everything) |
-| `POST /api/users` | `{"username","password"}` (username 3 to 32 of `a-z 0-9 . _ -`, password min 10) | 201, the user (regular user, no systems). Admins are created with `noyyal-admin create-user --admin` |
+| `POST /api/users` | `{"username","password"}` (username 3 to 32 of `a-z 0-9 . _ -`, password min 12) | 201, the user (regular user, no systems). Admins are created with `noyyal-admin create-user --admin` |
 | `DELETE /api/users/{id}` | | 204 (you cannot delete yourself) |
 | `PUT /api/users/{id}/devices` | `{"device_ids":["g..."]}` | the user. Replaces the list of systems they can see |
 | `PUT /api/users/{id}/password` | `{"new_password"}` | 204. Signs that user out everywhere |
@@ -123,7 +123,7 @@ A notification goes to every admin and every user with access to the system, exc
 | Call | Who | Returns |
 |---|---|---|
 | `GET /api/audit?limit=100&before=<id>&device_id=<id>` | admin | newest first: `[{"id","ts","actor","kind","text"}]`; `kind` is `control`, `config`, `admin`, `security` or `system`. Page with `before` = the last `id` received |
-| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.8","logins_without_address":0` |
+| `GET /api/health` | none | `{"ok":true}`. Asked from the server itself (no forwarded address and no `X-Forwarded-For`/`Forwarded`/`X-Real-IP` header) it also has `"mqtt":true,"version":"1.0.9","logins_without_address":0` |
 | `GET /api/ip` | any signed-in user | `{"ip":"203.0.113.7","ip_rules_active":true}`. `ip` is `null` when the server only sees the proxy |
 
 ## Example session

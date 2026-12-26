@@ -101,6 +101,9 @@ def migrate(con):
 
 def init():
     with connect() as con:
+        # Write-ahead log: readers and the one writer do not block each other (the file stays one
+        # database; `sqlite3 .backup` copes with it, a plain file copy would need the -wal file too).
+        con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
         migrate(con)
 

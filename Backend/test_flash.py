@@ -1,4 +1,5 @@
 """Run with:  python3 -m unittest -v   (standard library only)"""
+import json
 import os
 import tempfile
 import unittest
@@ -153,13 +154,32 @@ class Status(unittest.TestCase):
 
 
 class Command(unittest.TestCase):
-    def test_command_and_masking(self):
-        cmd = flash.build_command("python3", "/opt/espota.py", "192.168.1.50", "s3cret-pass", "/tmp/fw.bin")
-        self.assertEqual(cmd[cmd.index("-p") + 1], "8266")           # ESP8266 port, not espota's ESP32 default
-        self.assertIn("s3cret-pass", cmd)
-        shown = flash.masked(cmd)
-        self.assertNotIn("s3cret-pass", shown)
+    def test_password_is_not_on_the_command_line(self):
+        cmd = flash.build_command("python3", "/opt/espota.py", "192.168.1.50", "/tmp/fw.bin")
+        self.assertEqual(cmd[3:], ["/opt/espota.py", "192.168.1.50", "8266", "/tmp/fw.bin"])   # ESP8266 port
+        shown = flash.describe("/opt/espota.py", "192.168.1.50", "/tmp/fw.bin")
         self.assertIn("-a ********", shown)
+        self.assertIn("-p 8266", shown)
+
+    def test_the_runner_hands_espota_the_password_and_exit_code(self):
+        """Run the real runner against a stand-in espota that reports the arguments it received."""
+        import subprocess
+        import sys
+        tmp = tempfile.mkdtemp()
+        fake = os.path.join(tmp, "espota.py")
+        with open(fake, "w") as f:
+            f.write("import sys, json\n"
+                    "open(sys.argv[0] + '.args', 'w').write(json.dumps(sys.argv[1:]))\n"
+                    "sys.exit(3 if 'fail' in sys.argv[sys.argv.index('-f') + 1] else 0)\n")
+        cmd = flash.build_command(sys.executable, fake, "192.168.1.50", os.path.join(tmp, "fw.bin"))
+        self.assertNotIn("s3cret-pass", " ".join(cmd))
+        self.assertEqual(flash.run_espota(cmd, "s3cret-pass"), 0)
+        args = json.loads(open(fake + ".args").read())
+        self.assertEqual(args[:6], ["-i", "192.168.1.50", "-p", "8266", "-a", "s3cret-pass"])
+        self.assertEqual(args[6], "-f")
+        self.assertEqual(args[8:], ["-t", "15", "-r"])
+        cmd = flash.build_command(sys.executable, fake, "192.168.1.50", os.path.join(tmp, "fail.bin"))
+        self.assertEqual(flash.run_espota(cmd, "x"), 3)                  # espota's exit code comes through
 
 
 if __name__ == "__main__":

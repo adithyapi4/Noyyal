@@ -32,7 +32,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.environ.get("GARDEN_MQTT_PORT", "1883"))
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = int(os.environ.get("GARDEN_AUDIT_DAYS", "400"))
 AUDIT_MAX_ROWS = int(os.environ.get("GARDEN_AUDIT_MAX_ROWS", "200000"))   # hard cap, whatever the age
@@ -501,6 +501,20 @@ def _on_report(dev, state, reported):
     _heal_config_version(dev, state)
 
 
+_publish_lock = threading.Lock()
+
+
+def publish_latest(dev_id):
+    """Publish the CURRENT stored settings of a system. Two saves racing each other both end up
+    publishing the final row, so the retained settings can never be older than the database."""
+    with _publish_lock:
+        with db.connect() as con:
+            row = con.execute("SELECT * FROM devices WHERE id=?", (dev_id,)).fetchone()
+        if row:
+            bridge.publish_config(row)
+        return row
+
+
 def _heal_config_version(dev, state):
     """A controller that runs a configuration NEWER than the database knows (the database was restored
     from a backup): move the version past it and publish the stored settings again, so the controller
@@ -509,9 +523,13 @@ def _heal_config_version(dev, state):
         v = state.get("cfgVer")
         if not isinstance(v, int) or isinstance(v, bool) or v <= 0 or v >= 2 ** 32 - 1:
             return
+        with db.connect() as con:                  # a plain read first: no write lock on every report
+            row = con.execute("SELECT cfg_ver FROM devices WHERE id=?", (dev,)).fetchone()
+        if not row or v <= row["cfg_ver"]:
+            return
         with db.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT * FROM devices WHERE id=?", (dev,)).fetchone()
+            row = con.execute("SELECT cfg_ver FROM devices WHERE id=?", (dev,)).fetchone()
             if not row or v <= row["cfg_ver"]:
                 return
             con.execute("UPDATE devices SET cfg_ver=? WHERE id=?",
@@ -519,7 +537,7 @@ def _heal_config_version(dev, state):
             row = con.execute("SELECT * FROM devices WHERE id=?", (dev,)).fetchone()
         log.warning("Controller %s runs configuration version %s, newer than the database: "
                     "publishing the stored settings again", dev, v)
-        bridge.publish_config(row)
+        publish_latest(dev)
         audit("system", "config_version_healed", dev, **{"from": v, "to": row["cfg_ver"]})
     except Exception:
         log.exception("Could not reconcile the configuration version of %s", dev)
@@ -742,7 +760,7 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(429, f"Sign-in is limited for a few minutes. Try again in {max(1, busy // 60)} minute(s)")
     ipk = reserve_ip(ip)
     key = body.username.strip().lower()
-    valid_name = bool(logic.USERNAME_RE.match(key))
+    valid_name = bool(logic.USERNAME_RE.fullmatch(key))
     shown = key if valid_name else "invalid-name"       # what may appear in logs
     if ip is None:
         _no_address_total[0] += 1
@@ -806,7 +824,8 @@ def login(body: LoginIn, request: Request):
 
 @app.post("/api/refresh")
 def refresh(body: RefreshIn, request: Request):
-    refuse_if_blocked(client_ip(request))
+    # Deliberately NOT blocked by the address block: a refresh token has 256 random bits (nothing to
+    # guess), and phones that share an address with someone who mistyped must keep their session.
     token_hash = _sha256(body.refresh_token)
     with db.connect() as con:
         now = time.time()
@@ -839,7 +858,7 @@ def logout(body: LogoutIn):
 
 # ----------------------------------------------------------------- devices
 def get_device(user, dev_id):
-    if not logic.DEVICE_ID_RE.match(dev_id):
+    if not logic.DEVICE_ID_RE.fullmatch(dev_id):
         raise HTTPException(404, "Unknown system")
     with db.connect() as con:
         row = db.get_visible_device(con, user, dev_id)
@@ -1058,7 +1077,7 @@ def put_config(dev_id: str, body: ConfigIn, user=Depends(current_user)):
             changed.append(label if key == "schedules" else f"{label} {old[key]} → {row[key]}")
     if changed:
         audit(user["username"], "config_changed", dev_id, changed=changed)
-    bridge.publish_config(row)
+    publish_latest(dev_id)
     return device_view(row, user)
 
 
@@ -1154,7 +1173,7 @@ def list_users(admin=Depends(require_admin)):
 def create_user(body: UserCreateIn, admin=Depends(require_admin)):
     """Creates a regular user with no systems. Admin accounts are only made with manage.py."""
     name = body.username.strip().lower()
-    if not logic.USERNAME_RE.match(name):
+    if not logic.USERNAME_RE.fullmatch(name):
         raise HTTPException(422, "Username must be 3-32 characters: a-z 0-9 . _ -")
     policy(body.password, name)
     with db.connect() as con:

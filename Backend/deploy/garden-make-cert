@@ -30,6 +30,14 @@ chown root:mosquitto "$KEY" "$CRT"
 chmod 640 "$KEY"
 chmod 644 "$CRT"
 
+# Compute the public key first, outside the heredoc, so a failure stops the script (set -e) instead
+# of leaving a header with an empty key that the firmware would only complain about on Serial.
+PUBKEY=$(openssl ec -in "$KEY" -pubout)
+case "$PUBKEY" in
+    "-----BEGIN PUBLIC KEY-----"*"-----END PUBLIC KEY-----") ;;
+    *) echo "Could not read the public key from $KEY (openssl output above). Not writing server_key.h." >&2; exit 1 ;;
+esac
+
 echo >&2
 echo "Save everything between the lines below as server_key.h in the firmware folder:" >&2
 echo "------------------------------------------------------------------------------" >&2
@@ -38,7 +46,7 @@ cat <<HDR
 #pragma once
 
 static const char SERVER_PUBKEY[] PROGMEM = R"KEY(
-$(openssl ec -in "$KEY" -pubout 2>/dev/null)
+$PUBKEY
 )KEY";
 HDR
 echo "------------------------------------------------------------------------------" >&2

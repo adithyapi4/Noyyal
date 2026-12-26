@@ -169,6 +169,14 @@ class ApiTests(unittest.TestCase):
             n = con.execute("SELECT COUNT(*) FROM refresh_tokens").fetchone()[0]
         self.assertEqual(n, db.MAX_REFRESH_TOKENS_PER_USER)
 
+    def test_refresh_still_works_from_a_blocked_address(self):
+        _, tokens = self.auth("alice")
+        for _ in range(appmod.IP_FAIL_MAX + 1):
+            self.login("alice", "wrong password!!")
+        self.assertEqual(self.login("alice").status_code, 403)            # sign-in is blocked for this address ...
+        r = self.c.post("/api/refresh", json={"refresh_token": tokens["refresh_token"]})
+        self.assertEqual(r.status_code, 200, r.text)                       # ... but phones there keep their session
+
     def test_logout_with_push_token_removes_it(self):
         h, tokens = self.auth("alice")
         tok = "p" * 30

@@ -52,7 +52,7 @@
 #include <vector>
 
 // ======================= EDIT THESE =======================
-#define FW_VERSION "1.0.8"
+#define FW_VERSION "1.0.9"
 
 const uint8_t  RELAY_PIN           = D1;     // PLACEHOLDER: pin that drives the relay
 const uint8_t  RELAY_ON_LEVEL      = HIGH;   // PLACEHOLDER: HIGH = active-high, LOW = active-low
@@ -80,8 +80,8 @@ const uint16_t WIFI_CONNECT_TIMEOUT_SEC = 240;
 const char SETUP_AP_PASSWORD[] = "";
 // ==========================================================
 
-static_assert(sizeof(SIGN_PUBKEY) > 1,
-              "sign_key.h is empty. Create the firmware signing key pair (docs/05) and paste public.key into sign_key.h.");
+static_assert(sizeof(SIGN_PUBKEY) >= 200,    // a real RSA public key in PEM form is far longer (about 270 to 1700)
+              "sign_key.h is empty or too short to be a public key. Create the firmware signing key pair (docs/05) and paste the whole public.key into sign_key.h.");
 static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
               "Set SETUP_AP_PASSWORD (8 to 63 characters) in the EDIT THESE block");
 
@@ -114,8 +114,8 @@ bool     shouldSaveSettings = false;
 
 // MQTT is always TLS on this port. The broker has no unencrypted listener for controllers.
 const uint16_t MQTT_PORT = 8883;
-static_assert(sizeof(SERVER_PUBKEY) > 1,
-              "server_key.h is empty. Run 'sudo garden-make-cert' on the server and save its output as server_key.h.");
+static_assert(sizeof(SERVER_PUBKEY) >= 150,   // an EC P-256 public key in PEM form is about 178 characters
+              "server_key.h is empty or too short to be a public key. Run 'sudo garden-make-cert' on the server and save its output as server_key.h.");
 
 BearSSL::WiFiClientSecure secureClient;        // pinned to the broker's public key
 BearSSL::PublicKey*       serverKey = nullptr;

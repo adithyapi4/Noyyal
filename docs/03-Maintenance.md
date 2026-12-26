@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.52","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.53","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.52 to 1.0.53:** **backend (and the broker helper), an app rebuild and a small firmware change that is not yet tried** (a waiting schedule is checked against a copy: leave the controllers as they are until someone can check them, docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.53\Backend`, and install the broker helper again as in the next update note. The health check should show `"version":"1.0.53"`.
 **Updating from 1.0.51 to 1.0.52:** **backend (and the broker helper), an app rebuild and a firmware change that is not yet tried.** The firmware moves the daily-budget memory and cancels a waiting schedule on Stop (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.52\Backend`, plus `sudo install -m 755 -o root -g root deploy/garden-broker-user /usr/local/sbin/garden-broker-user` (the helper's path is the one your sudoers line names: `grep -r garden-broker-user /etc/sudoers.d`). The health check should show `"version":"1.0.52"`.
 **Updating from 1.0.50 to 1.0.51:** **backend, and an app rebuild** (a sign-out without a connection is now sent later; the schedule editor refuses runs under 10 s). The firmware changes one line in the network-update refusal that is still **not compiled or tried on a controller** (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.51\Backend`. The health check should show `"version":"1.0.51"`.
 **Updating from 1.0.49 to 1.0.50:** **backend, and an app rebuild** (a sign-in can no longer outlive a password reset; the app handles a refresh racing a sign-out; a signed-out phone drops its notification registration even when offline). The firmware change (a network update may carry only a firmware image) has **not been compiled or tried on a controller**: leave the controllers as they are until someone can check them (docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.50\Backend`. The health check should show `"version":"1.0.50"`.
@@ -703,6 +704,9 @@ Things that were looked at, understood and deliberately left as they are, with t
 
 **Other services on the same computer**
 * **Loopback-only is not a wall against a compromised local service.** The backend (port 8765) and the broker's local listener only accept connections from the same computer, so nothing outside can reach them directly, but a service on that computer that gets taken over can. FreePBX (a large, frequently attacked web application) is the realistic example. Keep FreePBX's web and SIP ports off the public internet (or in a container or on another machine), keep it updated, and treat the garden backend as only as safe as the rest of that server. The sign-in brakes, the admin confirmation and the controller's own limits still apply to anything that reaches the API.
+
+**Broker password file ownership**
+* The broker helper keeps `/etc/mosquitto/passwd` owned by `mosquitto:mosquitto` (mode 640), which is what Mosquitto 2.0 needs. Mosquitto already warns that a future version will refuse a password file that is not owned by root. **Before upgrading the server's Debian release or Mosquitto, check this** (`journalctl -u mosquitto | grep -i owned`): the helper's `chown` line and the file's owner would then have to change to `root` (with the group `mosquitto` able to read it) or the controllers cannot connect.
 
 **Passwords and Unicode**
 * **Passwords are used exactly as typed** (no Unicode normalisation). A non-ASCII password typed through a different keyboard or input method could encode differently and fail to match. Normalising now would break every existing non-ASCII password hash, so it is left alone: use ASCII characters for the admin password, or sign in with the same input method each time.

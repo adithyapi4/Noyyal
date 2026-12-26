@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.53
+**Backend, broker helper, app and one small firmware change that is not yet tried** (from the review of 1.0.52).
+* **Firmware: a waiting schedule starts only if it is still the same schedule.** A schedule that came due while the valve was open waits up to 10 s, remembered only by its slot; a new config inside that window could put another schedule there and open the valve for its duration. It now keeps a copy and starts only if time, days, interval and duration are unchanged.
+* **A token thief can no longer hide the alarm by keeping the refresh limit full.** The per-user limit of 10 refreshes a minute is applied only where a new token is issued; the reuse check comes first, so a used-up token always ends its chain.
+* **Stop and Start no longer wait for the activity log.** The `valve_command` line is written after the command has been published, and a failure to write it is only logged.
+* **The first `Round14Tests` class was hidden by a second one of the same name** and never ran; renamed.
+* **Broker helper:** an unreadable password file (grep exit status 2) now stops the change (and the existing undo restores the file) instead of replacing the file with one that holds only the new login.
+* **Rotating a controller password re-checks the system after the slow password check** (no orphan broker login when it races a delete; 409 while it is being removed).
+* **App:** a rotation that got no answer says the password may already have changed, like Add system.
+* **Docs:** Known limits describe Mosquitto's coming requirement on the password file's owner; two docs/08 checks.
+
 ## 1.0.52
 **Firmware (not yet tried on a board), app, backend and broker helper** (from the review of 1.0.51).
 * **Firmware: a network update no longer wipes the daily water budget.** The update bootloader keeps its command at the start of the RTC user memory, where the budget was; a successful update overwrote it and the 24-hour count started again. The budget now sits in blocks 32 to 94 and the Wi-Fi retry marker in block 127. I could not confirm the bootloader's address from the core source here; the move is harmless if it was wrong. The update that installs this version still resets the count once.

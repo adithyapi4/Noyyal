@@ -116,7 +116,11 @@ class _SystemsTabState extends State<_SystemsTab> {
       final dialogContext = navKey.currentContext ?? (mounted ? context : null);
       if (dialogContext != null) await showCredentialsDialog(dialogContext, c, d.name);
     } on ApiException catch (e) {
-      if (mounted) _snack(context, e.message);
+      // No answer at all: the server may still have finished, and then the new password was never shown.
+      final hint = e.status == 0
+          ? ' The password may already have been changed: check the controller, and if it cannot connect, rotate again.'
+          : '';
+      if (mounted) _snack(context, e.message + hint);
     } catch (_) {
       if (mounted) _snack(context, 'Something unexpected went wrong. Try again.');
     } finally {

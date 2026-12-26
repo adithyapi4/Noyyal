@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.52"
+#define FW_VERSION "1.0.53"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -210,7 +210,7 @@ uint32_t pendingSec = 0;                     // > 0 while the valve is open: the
 struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[MAX_RUNS]; };
 // The update bootloader (eboot) writes its command at the START of the RTC user area (blocks 0 to 31): a successful
 // network update overwrote the old budget at block 0 and the daily count started from zero. The budget therefore sits
-// in blocks 32 to 94, and the Wi-Fi retry marker in the last block (127). (1.0.52: not yet tried on a board.)
+// in blocks 32 to 94, and the Wi-Fi retry marker in the last block (127). (1.0.53: not yet tried on a board.)
 static_assert(RTC_BLOCK + (sizeof(RtcBudget) + 3) / 4 <= 127, "RtcBudget must end before the Wi-Fi retry marker (block 127)");
 
 // (No custom type in the signature: the Arduino IDE puts the prototypes of all functions above every struct.)
@@ -621,6 +621,7 @@ static void rememberId(const char* id) {
 // that Stop can cancel it: otherwise the valve reopened right after a Stop.
 static int8_t   waitIdx = -1;
 static uint32_t waitSince = 0;
+static Schedule waited;                  // a copy of the schedule that is waiting: a new config must not swap another into its slot
 
 void handleCmd(JsonDocument &d) {
   const char* c  = d["cmd"] | "";
@@ -807,8 +808,10 @@ void checkSchedules() {
   if (waitIdx >= 0) {
     if (!valveOn) {
       // The schedule may have been changed or switched off while it waited: use what it is NOW, or nothing.
-      bool stillDue = cfg.s[waitIdx].en && cfg.s[waitIdx].dur > 0;
-      uint16_t d = cfg.s[waitIdx].dur;
+      const Schedule &n = cfg.s[waitIdx];
+      bool stillDue = n.en && n.dur > 0 && n.h == waited.h && n.m == waited.m && n.days == waited.days &&
+                      n.every == waited.every && n.anchor == waited.anchor && n.dur == waited.dur;
+      uint16_t d = n.dur;
       waitIdx = -1;
       if (!stillDue) Serial.println("Waiting schedule was changed or switched off: not started");
       else if (!openValve(d, "schedule")) Serial.println("Schedule skipped (daily limit)");
@@ -831,7 +834,7 @@ void checkSchedules() {
       if (firedKey[i] == key) { Serial.println("Schedule skipped: already started this minute"); break; }
       firedKey[i] = key;                     // a clock step backwards cannot start it twice
       if (!valveOn) { if (!openValve(s.dur, "schedule")) Serial.println("Schedule skipped (daily limit)"); }
-      else { waitIdx = (int8_t)i; waitSince = millis(); Serial.println("Schedule due while the valve is open: waiting up to 10 s"); }
+      else { waitIdx = (int8_t)i; waited = s; waitSince = millis(); Serial.println("Schedule due while the valve is open: waiting up to 10 s"); }
       break;
     }
   }
@@ -984,7 +987,7 @@ void setupOta() {
   ArduinoOTA.onStart([]() {
     // Only a firmware image may be sent this way. A filesystem upload would overwrite settings.json and
     // config.json before the signature (checked at the end) could refuse it. NOT yet compiled or tried on a
-    // controller (1.0.52): see docs/08.
+    // controller (1.0.53): see docs/08.
     if (ArduinoOTA.getCommand() != U_FLASH) {
       Serial.println("Network update refused: only firmware images are accepted");
       if (valveOn) closeValve("ota");      // recorded as what it really was, not charged at its planned length

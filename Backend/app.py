@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.52"
+VERSION = "1.0.53"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -1122,8 +1122,8 @@ def refresh(body: RefreshIn, request: Request):
             raise HTTPException(401, "Session expired")
         # The app refreshes about every 30 minutes. A client doing it in a loop would push other phones'
         # tokens out of the user's 20 slots, so this is limited per user (a wrong token never gets here).
-        if not refresh_limiter.allow(row["user_id"]):
-            raise HTTPException(429, "Too many refreshes. Wait a moment")
+        # (The limit applies only where a new token is issued, below: a reuse of a used-up token must always
+        # reach its check, or a thief who keeps the limit full could keep the owner from ever raising the alarm.)
         late = bool(row["rotated_at"]) and now - row["rotated_at"] > REFRESH_GRACE_SEC
         if late and not _late_retry_ok(con, row, token_hash, now):
             # A token that was already used up is being used again, after the short grace period. Either a
@@ -1136,6 +1136,8 @@ def refresh(body: RefreshIn, request: Request):
             who = con.execute("SELECT username FROM users WHERE id=?", (row["user_id"],)).fetchone()
             reused = who["username"] if who else "?"
         else:
+            if not refresh_limiter.allow(row["user_id"]):
+                raise HTTPException(429, "Too many refreshes. Wait a moment")
             # Rotate: the used token stays usable for REFRESH_GRACE_SEC more seconds, so that a phone whose
             # answer got lost on a weak connection can ask again instead of being signed out.
             second_use = bool(row["rotated_at"])
@@ -1296,7 +1298,10 @@ def create_device(body: DeviceCreateIn, request: Request, user=Depends(require_a
 @app.post("/api/devices/{dev_id}/rotate-password")
 def rotate_password(dev_id: str, body: AdminConfirmIn, request: Request, user=Depends(require_admin)):
     get_device(user, dev_id)
-    confirm_admin(user, body.admin_password, request)
+    confirm_admin(user, body.admin_password, request)       # slow: the system is checked again after it
+    get_device(user, dev_id)
+    if dev_id in bridge.retiring:
+        raise HTTPException(409, "This system is being removed")
     rate_limit_broker()
     password = logic.new_device_password()
     broker_user("set", dev_id, password)
@@ -1383,19 +1388,22 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
     bridge.register_command(dev_id, cid, body.action, user["username"], duration)
     # A Stop is always sent, but a burst of them is one line in the log: otherwise a looping client could push
     # real watering history out of the log's size limit.
-    if body.action == "on" or time.monotonic() - _stop_audited.get(dev_id, -10) >= 5:
-        if body.action != "on":
-            if len(_stop_audited) > 2000:
-                _stop_audited.clear()
-            _stop_audited[dev_id] = time.monotonic()
-        if _valve_audit_allowed(dev_id, body.action):
-            audit(user["username"], "valve_command", dev_id, command_id=cid,
-                  op=body.action, duration=duration)
+    want_log = body.action == "on" or time.monotonic() - _stop_audited.get(dev_id, -10) >= 5
+    if want_log and body.action != "on":
+        if len(_stop_audited) > 2000:
+            _stop_audited.clear()
+        _stop_audited[dev_id] = time.monotonic()
     if not bridge.send_command(dev_id, payload):
         bridge.drop_command(dev_id, cid)
         _audit_ack(dev_id, {"id": cid, "ok": False, "reason": "not_sent"})
         raise HTTPException(503, "Message service unavailable, try again")
     bridge.note_actor(dev_id, user["username"], body.action)
+    if want_log and _valve_audit_allowed(dev_id, body.action):
+        # Logged AFTER the command has gone out: a busy or locked database must never delay a Stop.
+        try:
+            audit(user["username"], "valve_command", dev_id, command_id=cid, op=body.action, duration=duration)
+        except Exception:
+            log.exception("Could not write the valve_command log line")
     if body.action != "on":
         if len(_stop_sent) > 2000:
             _stop_sent.clear()

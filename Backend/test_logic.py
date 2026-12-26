@@ -979,7 +979,7 @@ class Round15Tests(unittest.TestCase):
         self.assertNotIn("_verify_slots.acquire(timeout=10)", src)
 
 
-class Round14Tests(unittest.TestCase):
+class Round14aTests(unittest.TestCase):
     def test_password_policy_rejects_characters_that_cannot_be_stored(self):
         with self.assertRaises(ValueError):
             logic.check_password_policy("\ud800garden-Wat3r-fall-77", "bob")
@@ -1416,7 +1416,7 @@ class Round23Tests(unittest.TestCase):
     def test_a_waiting_schedule_is_checked_again_when_it_starts(self):
         ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
         wait = ino.split("if (waitIdx >= 0) {")[1].split("uint32_t key = ")[0]
-        self.assertIn("cfg.s[waitIdx].en && cfg.s[waitIdx].dur > 0", wait)
+        self.assertIn("n.en && n.dur > 0 && n.h == waited.h", wait)
         self.assertLess(wait.index("stillDue"), wait.index("openValve(d"))
 
     def test_every_openvalve_caller_passes_a_real_length(self):
@@ -2207,6 +2207,51 @@ class Round39Tests(unittest.TestCase):
         sh = self._read("deploy", "garden-broker-user")
         self.assertNotIn("mosquitto_passwd -b", sh.replace("older builds do not", "").split("set_password()")[1].split("\n}\n")[0])
         self.assertIn("mosquitto_passwd -U", sh)
+
+
+class Round40Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_refresh_limit_comes_after_the_reuse_check(self):
+        src = self._read("app.py")
+        a = src.index("def refresh(")
+        body = src[a:a + 6000]
+        self.assertLess(body.index("_late_retry_ok("), body.index("refresh_limiter.allow("))
+
+    def test_valve_log_line_is_written_after_the_command_is_sent(self):
+        src = self._read("app.py")
+        a = src.index("def valve(")
+        body = src[a:]
+        self.assertLess(body.index("bridge.send_command(dev_id, payload)"), body.index('audit(user["username"], "valve_command"'))
+
+    def test_rotate_rechecks_the_system(self):
+        src = self._read("app.py")
+        a = src.index("def rotate_password(")
+        body = src[a:a + 700]
+        self.assertGreater(body.count("get_device(user, dev_id)"), 1)
+        self.assertIn("bridge.retiring", body)
+
+    def test_waiting_schedule_is_compared_with_a_copy(self):
+        ino = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("static Schedule waited;", ino)
+        self.assertIn("waited = s;", ino)
+        self.assertIn("n.anchor == waited.anchor && n.dur == waited.dur", ino)
+
+    def test_broker_helper_stops_on_a_read_error(self):
+        sh = self._read("deploy", "garden-broker-user")
+        self.assertIn('if [ "$rc" -gt 1 ]', sh)
+        self.assertNotIn('|| true; cat "$t"', sh)
+
+    def test_class_names_are_unique(self):
+        import re
+        names = re.findall(r"^class (\w+)\(", self._read("test_logic.py"), re.M)
+        self.assertEqual(len(names), len(set(names)))
 
 
 if __name__ == "__main__":

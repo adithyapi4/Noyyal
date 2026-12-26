@@ -60,7 +60,12 @@ set_password() {
     local t; t=$(umask 077; mktemp) || return 1
     printf '%s:%s\n' "$id" "$pw" > "$t"
     if ! mosquitto_passwd -U "$t"; then rm -f "$t"; return 1; fi
-    { grep -v "^${id}:" "$PASSWD_FILE" || true; cat "$t"; } > "$PASSWD_FILE.new"
+    # grep exits 1 when nothing is left to print (an empty file, or only this login): that is fine. Exit 2 or more
+    # is a real read error, and then the password file must not be replaced by one with only the new login.
+    rc=0
+    grep -v "^${id}:" "$PASSWD_FILE" > "$PASSWD_FILE.new" || rc=$?
+    if [ "$rc" -gt 1 ]; then rm -f "$t" "$PASSWD_FILE.new"; return 1; fi
+    cat "$t" >> "$PASSWD_FILE.new"
     rm -f "$t"
     mv "$PASSWD_FILE.new" "$PASSWD_FILE"
   fi

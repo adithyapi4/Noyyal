@@ -43,6 +43,15 @@ class Push {
       final fm = FirebaseMessaging.instance;
       final settings = await fm.requestPermission();
       if (settings.authorizationStatus == AuthorizationStatus.denied) return;
+      // The in-app notification listener goes first: whatever happens to the token calls below (no network,
+      // the backend down), notifications that arrive while the app is open must still be shown.
+      _msgSub ??= FirebaseMessaging.onMessage.listen((m) {
+        final n = m.notification;
+        if (n == null) return;
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text([n.title, n.body].whereType<String>().join('\n'))),
+        );
+      });
       // Listen for token changes FIRST: if the first token is not ready yet (or giving it to the backend
       // fails), a later refresh must still reach the backend.
       _refreshSub ??= fm.onTokenRefresh.listen((t) async {
@@ -56,13 +65,6 @@ class Push {
         _token = token;
         await Api.instance.registerPushToken(token);
       }
-      _msgSub ??= FirebaseMessaging.onMessage.listen((m) {
-        final n = m.notification;
-        if (n == null) return;
-        scaffoldMessengerKey.currentState?.showSnackBar(
-          SnackBar(content: Text([n.title, n.body].whereType<String>().join('\n'))),
-        );
-      });
     } catch (_) {
       // best effort: the app works without notifications
     }

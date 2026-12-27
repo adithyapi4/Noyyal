@@ -1,4 +1,4 @@
-# Noyyal 1.0.53
+# Noyyal 1.0.54
 
 A home garden watering system you own end to end.
 
@@ -42,7 +42,7 @@ A home garden watering system you own end to end.
 * **Maximum water time**: each system has one. Every opening, manual or scheduled, is capped by it, and the controller enforces it by itself (hard ceiling **2 hours** per run, built into the firmware and the server; to change it, edit `HARD_CEILING_SEC` in both and re-flash). Only an admin can change it.
 * **Maximum water per day** (default **3 hours**, admin setting, never more than **6 hours**: `MAX_MAX_DAILY_SEC` in the firmware and the server): the valve is open at most that long in total in any 24 hours. The controller counts it from its own running time, not from the clock, so a wrong or spoofed time cannot add water. A power cut starts a fresh 24 hours.
 * A new **Start while already watering is refused** (so repeated presses cannot extend a run).
-* Every Start carries an **expiry (30 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
+* Every Start carries an **expiry (60 s)**: a delayed message is ignored. The controller **confirms or refuses** each command and the app shows which.
 * The valve is **closed whenever power is lost** and when the controller restarts. Optional **catch-up** resumes a schedule whose time window is still open after a restart.
 * A controller works from its **stored schedules even if the server or internet is down**, as long as it stays powered: it keeps the time it has. After a **power cut** it needs the internet again (to get the time) before it can start any schedule; until then it waters nothing. So a power cut that also takes the router down skips waterings until the internet is back (there is no battery clock; only an added DS3231 clock module would change that). A crash or reset does not clear the daily water budget (a power cut does).
 * What is *not* in 1.0.x: an independent hardware cutoff. A software bug, a stuck relay or a relay input that is not held off (a floating input; docs/06 "Relay off state") could still leave the valve open, and the controller cannot see it. **Fit one** (docs/03, "Independent cutoff"): a time switch or a second adapter on a timer for the valve's own supply, so the valve cannot open outside your watering window whatever the relay does. If a flood would be costly, add a mechanical timer or a second relay on its own timer.
@@ -66,4 +66,4 @@ A home garden watering system you own end to end.
 
 ## Version
 
-1.0.53 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).
+1.0.54 (see `CHANGELOG.md`). Reported by the controller as `fw`, and by the backend's `/api/health` when asked from the server itself. The app changed in 1.0.7 and 1.0.8 (settings-version check, sign-out, delete warning, longer time-outs for create/delete, input checks).

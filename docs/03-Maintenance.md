@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.53","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.54","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -192,13 +192,14 @@ sudo cp -r ~/Backend-new/* /opt/garden-backend/
 sudo /opt/garden-backend/venv/bin/pip install --upgrade pip
 sudo /opt/garden-backend/venv/bin/pip install --require-hashes -r /opt/garden-backend/requirements.lock   # the locked set; if requirements.txt changed, redo garden-make-lock first (Server hardening, item 3)
 sudo chown -R root:root /opt/garden-backend
-cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
 sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 --no-pager
 ```
 
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.53 to 1.0.54:** **backend, the update instructions in this file, and an app rebuild** (notifications while the app is open no longer depend on the token call; a password change no longer looks like a sign-out to a poll that is in flight). The firmware only changes its version number. **Read the change in how an update is copied first:** every update section now copies the files into a private folder in your home directory (`~/noyyal-update`, mode 700) and not through `/tmp`, and runs the tests as the service account (`sudo -u garden ./venv/bin/python -B -m unittest`) and not as root. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.54\Backend`. The health check should show `"version":"1.0.54"`.
 **Updating from 1.0.52 to 1.0.53:** **backend (and the broker helper), an app rebuild and a small firmware change that is not yet tried** (a waiting schedule is checked against a copy: leave the controllers as they are until someone can check them, docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.53\Backend`, and install the broker helper again as in the next update note. The health check should show `"version":"1.0.53"`.
 **Updating from 1.0.51 to 1.0.52:** **backend (and the broker helper), an app rebuild and a firmware change that is not yet tried.** The firmware moves the daily-budget memory and cancels a waiting schedule on Stop (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.52\Backend`, plus `sudo install -m 755 -o root -g root deploy/garden-broker-user /usr/local/sbin/garden-broker-user` (the helper's path is the one your sudoers line names: `grep -r garden-broker-user /etc/sudoers.d`). The health check should show `"version":"1.0.52"`.
 **Updating from 1.0.50 to 1.0.51:** **backend, and an app rebuild** (a sign-out without a connection is now sent later; the schedule editor refuses runs under 10 s). The firmware changes one line in the network-update refusal that is still **not compiled or tried on a controller** (docs/08): leave the controllers as they are until someone can check them. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.51\Backend`. The health check should show `"version":"1.0.51"`.
@@ -210,14 +211,15 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 1. Copy all the backend files (PowerShell on your PC; adjust the folder to where you unzipped):
    ```powershell
    cd C:\Users\you\Downloads\Noyyal-1.0.46\Backend
-   scp (Get-ChildItem *.py | ForEach-Object Name) youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp (Get-ChildItem *.py | ForEach-Object Name) youruser@192.168.1.10:noyyal-update/
    ```
 2. On the server (from PowerShell: `ssh -t youruser@192.168.1.10`, then):
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && sleep 2 && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK` (some tests are skipped on the server: they read the docs, app and firmware files, which are not there). The health check should show `"version":"1.0.46"`. If a test fails, keep the traceback and leave the service stopped.
@@ -230,14 +232,15 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.42 to 1.0.43:** **backend only.** No app rebuild and no flash (they only carry the new version number).
 1. Copy the files (on your PC):
    ```bash
-   scp Backend/app.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ```
 2. On the server:
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.43"`. If a test fails, keep the traceback and leave the service stopped.
@@ -245,14 +248,15 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.41 to 1.0.42:** **backend only.** No app rebuild and no flash (the app and firmware only carry the new version number).
 1. Copy the files (on your PC):
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ```
 2. On the server:
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.42"`. If a test fails, keep the traceback and leave the service stopped.
@@ -260,13 +264,14 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.40 to 1.0.41:** **backend and app** (no firmware change; the firmware version number only moves with the release, so you do not need to flash).
 1. Backend (copy on your PC, then on the server):
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ```
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.41"`. If a test fails, keep the traceback and leave the service stopped.
@@ -275,13 +280,14 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.39 to 1.0.40:** **backend, app and firmware.** Do the backend first; the app and firmware parts can follow in any order.
 1. Backend (copy on your PC, then on the server):
    ```bash
-   scp Backend/app.py Backend/db.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/db.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ```
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/db.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/db.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.40"`. The database gets one new column (`retried`) by itself at the start. If a test fails, keep the traceback and leave the service stopped.
@@ -291,13 +297,14 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.38 to 1.0.39:** **backend, app and firmware** (the firmware and app parts are edge cases; do them when convenient, in any order).
 1. Backend (copy on your PC, then on the server):
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/push.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/push.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ```
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/push.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/push.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.39"`. If a test fails, keep the traceback and leave the service stopped.
@@ -308,14 +315,15 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.37 to 1.0.38:** **backend only.** No app rebuild and no flash.
 1. Copy the files (on your PC):
    ```bash
-   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ```
 2. On the server:
    ```bash
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.38"`. If a test fails, keep the traceback and leave the service stopped.
@@ -325,11 +333,12 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.36 to 1.0.37:** **backend and firmware** (no app rebuild).
 1. Backend (on the server):
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK`; the health check should show `"version":"1.0.37"`. If a test fails, keep the traceback and leave the service stopped.
@@ -339,11 +348,12 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.35 to 1.0.36:** **backend, app and firmware.** Do the backend and the app together (the old app cannot delete a user or add a system against the new backend).
 1. Backend (on the server):
    ```bash
-   scp Backend/app.py Backend/flash.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/flash.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/flash.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/flash.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health
    ```
    The tests should end in `OK` (a line such as "The update did not finish within 0 minutes" in the output is a test of the flash time limit, not an error). The health check should show `"version":"1.0.36"` and `"logins_without_address":0`. If a test fails, keep the traceback and leave the service stopped.
@@ -354,13 +364,14 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.34 to 1.0.35:** **backend, broker permission, app and firmware.** Do the backend and the app together (the old app cannot delete a system, rotate a password or raise a limit against the new backend).
 1. Backend and helpers (on the server):
    ```bash
-   scp Backend/app.py Backend/manage.py Backend/test_*.py Backend/deploy/garden-broker-user Backend/deploy/mosquitto-acl-backend youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/manage.py Backend/test_*.py Backend/deploy/garden-broker-user Backend/deploy/mosquitto-acl-backend youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
-   sudo cp /tmp/garden-broker-user /opt/garden-backend/deploy/ && sudo cp /tmp/mosquitto-acl-backend /opt/garden-backend/deploy/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/garden-broker-user /opt/garden-backend/deploy/ && sudo cp ~/noyyal-update/mosquitto-acl-backend /opt/garden-backend/deploy/
    sudo chown root:root /opt/garden-backend/*.py
-   sudo install -m 755 /tmp/garden-broker-user /usr/local/sbin/garden-broker-user     # the copy the backend actually runs (docs/01)
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   sudo install -m 755 ~/noyyal-update/garden-broker-user /usr/local/sbin/garden-broker-user     # the copy the backend actually runs (docs/01)
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    ```
    Then the broker permission, which needs a broker restart (controllers reconnect by themselves):
    ```bash
@@ -377,26 +388,28 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.33 to 1.0.34:** **backend, app and firmware.** Do the backend and the app together (the old app cannot create users or choose their systems against the new backend).
 1. Backend (on the server):
    ```bash
-   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.34"
    ```
    The tests should end in `OK`. If one fails, keep the traceback and leave the service stopped.
 2. App: copy `App/lib` over yours and rebuild (docs/02 step 8a). Check: Admin, New user now has a "Your own password" field; choosing systems for an existing user asks for it.
-3. Firmware (optional but it is the schedule fix): in the new `Firmware/garden_valve` folder copy `device_config.h`, `server_key.h` and `sign_key.h` (YOUR real files; the zip only has `.example.h` versions of the keys now), build, and `noyyal-admin flash <id> /tmp/<file>.bin`.
+3. Firmware (optional but it is the schedule fix): in the new `Firmware/garden_valve` folder copy `device_config.h`, `server_key.h` and `sign_key.h` (YOUR real files; the zip only has `.example.h` versions of the keys now), build, and `noyyal-admin flash <id> /srv/garden-fw/<file>.bin`.
 4. Check: two schedules 15 minutes apart with a 15-minute run both start (the second may log "waiting up to 10 s").
 
 **Updating from 1.0.32 to 1.0.33:** **backend and app** (no firmware change: nothing to flash).
 1. Backend (on the server):
    ```bash
-   scp Backend/app.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.33"
    ```
    The tests should end in `OK`. This release changes the Stop path, and the API tests for it can only run on the server, so if one fails, keep the traceback and leave the service stopped.
@@ -406,15 +419,16 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.31 to 1.0.32:** **backend, firmware and the app** (the app change is only a clearer delete warning that was already there, so the app does not need to be rebuilt).
 1. Backend (on the server):
    ```bash
-   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.32"
    ```
    The tests should end in `OK`. A Start for a controller whose last report is old is now refused with "This system is offline", the same rule the app shows.
-2. Firmware: keep your `device_config.h` as it is (it is not part of the update), build `garden_valve.ino` as before and `noyyal-admin flash <id> /tmp/<file>.bin`.
+2. Firmware: keep your `device_config.h` as it is (it is not part of the update), build `garden_valve.ino` as before and `noyyal-admin flash <id> /srv/garden-fw/<file>.bin`.
    The controller now rejects a config whose fields have the wrong type or are out of range, instead of quietly keeping the old value; the app then shows "not applied" (the backend never sends such a config, so you should not see it).
 3. After a CLI action the activity log now shows `cli:<your login>` (for example `cli:youruser`) instead of `cli:garden`.
 4. If you move to a driven relay output (docs/06 step 3b), the controller also writes the off level once a second. Nothing to do for a floating setup: that line is not compiled in.
@@ -422,11 +436,12 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.30 to 1.0.31:** **backend, firmware and the app** (the app change is small and optional). The firmware needs a one-time change on your side: your settings move to a file of their own.
 1. Backend (on the server), the same way as before:
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health          # "version":"1.0.31"
    noyyal-admin status g1234abcd                                                           # replace with your system id
    ```
@@ -437,7 +452,7 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    * Set `CONFIG_CHECKED` to `1`. The sketch refuses to compile while it is `0`.
    * Use your own `server_key.h` and `sign_key.h` as before, and Flash Size **4MB (FS:1MB OTA:~1019KB)**.
    * From now on you keep `device_config.h`, and a new project version never overwrites it. **Do not flash until the relay pin, level and float-off lines match your build exactly**; a wrong relay level or pin can hold the valve open.
-   * Then build, sign and `noyyal-admin flash <id> /tmp/<file>.bin`. The first update to 1.0.31 resets the daily water record once (a flash always does).
+   * Then build, sign and `noyyal-admin flash <id> /srv/garden-fw/<file>.bin`. The first update to 1.0.31 resets the daily water record once (a flash always does).
 3. New in the firmware: the controller reports `relayOps` and the restart reason, it keeps your setup settings, and after a soft restart it resets once and retries if the saved Wi-Fi does not connect (docs/03 Troubleshooting).
 4. App (optional): copy `App/lib` over yours and rebuild (docs/02 step 8a). It adds a "Fill in every field" message to the dialogs and re-reads your role about once a minute. To block screenshots of the sign-in and password screens, see "Optional: block screenshots" in docs/02.
 5. Checks: `noyyal-admin status <id>` shows `Firmware: 1.0.31` and the restart reason; unplug a controller and the app shows Offline within 2 minutes; run docs/08 section A2 on any controller whose relay wiring you changed.
@@ -445,10 +460,11 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.29 to 1.0.30:** **backend, firmware and the Mosquitto drop-in** (the app is unchanged).
 1. Mosquitto (do this first; it is the fix for "Waiting for the system" after a reboot):
    ```bash
-   scp Backend/deploy/mosquitto-wait-for-network.conf youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/deploy/mosquitto-wait-for-network.conf youruser@192.168.1.10:noyyal-update/
    ssh youruser@192.168.1.10
    sudo mkdir -p /etc/systemd/system/mosquitto.service.d
-   sudo cp /tmp/mosquitto-wait-for-network.conf /etc/systemd/system/mosquitto.service.d/wait-for-network.conf
+   sudo cp ~/noyyal-update/mosquitto-wait-for-network.conf /etc/systemd/system/mosquitto.service.d/wait-for-network.conf
    sudo systemctl daemon-reload && sudo systemctl restart mosquitto
    systemctl show mosquitto -p Restart -p RestartUSec        # Restart=on-failure, RestartUSec=5s
    sudo ss -ltnp | grep mosquitto                            # 127.0.0.1:1883 and <LAN address>:8883
@@ -456,27 +472,29 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
    (If you already created your own drop-in with the same settings, keep one of them.)
 2. Backend (on the server):
    ```bash
-   scp Backend/app.py Backend/test_*.py Backend/deploy/mosquitto-wait-for-network.conf youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/test_*.py Backend/deploy/mosquitto-wait-for-network.conf youruser@192.168.1.10:noyyal-update/
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/test_*.py /opt/garden-backend/ && sudo cp /tmp/mosquitto-wait-for-network.conf /opt/garden-backend/deploy/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/test_*.py /opt/garden-backend/ && sudo cp ~/noyyal-update/mosquitto-wait-for-network.conf /opt/garden-backend/deploy/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.30"
    ```
    The test run should say `OK`. This release changes how refresh tokens are handled, so the first run of the new sign-in tests happens here: if one fails, keep the traceback and do not start the service until it has been looked at.
-3. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (D5 / LOW / float-off 1 / portal D6) and `noyyal-admin flash <id> /tmp/<file>.bin`.
+3. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (D5 / LOW / float-off 1 / portal D6) and `noyyal-admin flash <id> /srv/garden-fw/<file>.bin`.
 4. Check the new firmware keeps setup-page changes: open the setup portal (docs/06), change ONLY the password on the Setup page, press Exit, then power-cycle. The controller must still connect to the broker.
 5. Check Mosquitto after a reboot: `sudo reboot`, then `systemctl status mosquitto --no-pager | head -5` and `sudo ss -ltnp | grep mosquitto`. Both ports must be listening and the app must show the systems Online without you doing anything.
 
 **Updating from 1.0.28 to 1.0.29:** **backend only**. The firmware and the app are unchanged (no need to flash or rebuild).
 1. Copy the changed files, restart and run the tests:
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/flash.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/flash.py Backend/manage.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ssh youruser@192.168.1.10
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/flash.py /tmp/manage.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/flash.py ~/noyyal-update/manage.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.29"
    ```
 2. Check: in the app (Admin > Users) try to create a user with the password `pa55w0rd1234`: it must be refused as too common. A new password such as `purple-giraffe-tractor-84` is accepted. Existing passwords keep working, and the rules apply only when a password is set or changed.
@@ -484,31 +502,33 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.27 to 1.0.28:** **backend and firmware** (the app is unchanged).
 1. Backend:
    ```bash
-   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/logic.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ssh youruser@192.168.1.10
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/logic.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/logic.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.28"
    ```
    The server now refuses a Start under 10 s, waits at most 3 s (was 10) for a free password slot, and keeps 100 worker threads (was 40) so a Stop never queues behind slow requests.
-2. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (D5 / LOW / float-off 1 / portal D6) and `noyyal-admin flash <id> /tmp/<file>.bin`. With the old firmware everything keeps working; only the 10 s off time and the version-after-validation fix need the new one.
+2. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (D5 / LOW / float-off 1 / portal D6) and `noyyal-admin flash <id> /srv/garden-fw/<file>.bin`. With the old firmware everything keeps working; only the 10 s off time and the version-after-validation fix need the new one.
 3. Check: start a 1-minute run, press Stop, and press Start again at once: the app says to wait about 10 seconds; after 10 s it starts. Schedules are not affected by the 10 s rule.
 
 **Updating from 1.0.26 to 1.0.27:** **backend and firmware** (the app is unchanged).
 1. Backend: copy the files, restart and run the tests:
    ```bash
-   scp Backend/flash.py Backend/logic.py Backend/app.py Backend/requirements.txt Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/flash.py Backend/logic.py Backend/app.py Backend/requirements.txt Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ssh youruser@192.168.1.10
    sudo systemctl stop garden-backend
-   sudo cp /tmp/flash.py /tmp/logic.py /tmp/app.py /tmp/requirements.txt /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/flash.py ~/noyyal-update/logic.py ~/noyyal-update/app.py ~/noyyal-update/requirements.txt ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py /opt/garden-backend/requirements.txt
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.27"
    ```
    `requirements.txt` now pins `fastapi==0.165.0` and `starlette==1.10.0`, the pair your server runs and passes the tests on. **Do not reinstall the libraries on this server**: it already has them. The file only matters when you build a new server: install from it, run the tests, then `sudo /opt/garden-backend/deploy/garden-make-lock`. Keep a copy of your working set too: `sudo /opt/garden-backend/venv/bin/pip freeze > ~/requirements-working.txt`.
-2. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (EDIT THESE block: D5 / LOW / float-off 1 / portal D6), then `noyyal-admin flash <id> /tmp/<file>.bin`. The previous firmware cannot give the new, clearer refusal messages, but it accepts this update as usual. The first restart ignores the old saved daily budget once (its layout changed), so it starts counting from zero.
+2. Firmware: build `garden_valve.ino` next to YOUR `sign_key.h` and `server_key.h` (EDIT THESE block: D5 / LOW / float-off 1 / portal D6), then `noyyal-admin flash <id> /srv/garden-fw/<file>.bin`. The previous firmware cannot give the new, clearer refusal messages, but it accepts this update as usual. The first restart ignores the old saved daily budget once (its layout changed), so it starts counting from zero.
 3. Check the daily budget survives an update (once, to settle a doubt about the bootloader's memory):
    * Start a 1-minute manual run and let it finish; note "water left today" in the app.
    * Flash the same firmware again over the network, wait for it to come back online.
@@ -518,12 +538,13 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.25 to 1.0.26:** **backend and app**; the firmware only gets a new version number (optional).
 1. Backend: copy these files to the server (the tests too, so the server's test run matches), then restart:
    ```bash
-   scp Backend/app.py Backend/db.py Backend/logic.py Backend/push.py Backend/test_*.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/app.py Backend/db.py Backend/logic.py Backend/push.py Backend/test_*.py youruser@192.168.1.10:noyyal-update/
    ssh youruser@192.168.1.10
    sudo systemctl stop garden-backend
-   sudo cp /tmp/app.py /tmp/db.py /tmp/logic.py /tmp/push.py /tmp/test_*.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/app.py ~/noyyal-update/db.py ~/noyyal-update/logic.py ~/noyyal-update/push.py ~/noyyal-update/test_*.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/*.py
-   cd /opt/garden-backend && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+   cd /opt/garden-backend && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
    sudo systemctl start garden-backend && curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.26"
    ```
    The test run should say `OK` (a few skipped is normal). No database change.
@@ -534,10 +555,11 @@ the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `s
 **Updating from 1.0.24 to 1.0.25:** the **backend** carries the fixes; the firmware and the app only get a new version number, so both are optional.
 1. Backend (do this one): copy these three files from the new `Backend/` folder to the server, then restart:
    ```bash
-   scp Backend/logic.py Backend/app.py Backend/push.py youruser@192.168.1.10:/tmp/
+   ssh youruser@192.168.1.10 "rm -rf noyyal-update && mkdir -m 700 noyyal-update"      # a private folder: never copy updates through /tmp (any local user could plant a file there)
+   scp Backend/logic.py Backend/app.py Backend/push.py youruser@192.168.1.10:noyyal-update/
    ssh youruser@192.168.1.10
    sudo systemctl stop garden-backend
-   sudo cp /tmp/logic.py /tmp/app.py /tmp/push.py /opt/garden-backend/
+   sudo cp ~/noyyal-update/logic.py ~/noyyal-update/app.py ~/noyyal-update/push.py /opt/garden-backend/
    sudo chown root:root /opt/garden-backend/{logic,app,push}.py
    sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 --no-pager
    curl -s http://127.0.0.1:8765/api/health        # "version":"1.0.25"
@@ -718,7 +740,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 * **Stop is not checked on the controller** (no expiry or duplicate-id check) on purpose: it must be carried out almost certainly. It travels over MQTT and is best-effort like everything on the network; the controller's own run time and the daily limit still close the valve by themselves.
 * **A schedule that starts while a manual run is open is skipped,** with no notification and no activity-log line (the controller only prints it on its serial monitor). The manual run keeps its own time limit; the skipped schedule runs again at its next day. A schedule is also not made up afterwards (catch-up covers a controller that was off, not one that was busy).
 * **A run is always bounded on the controller**, but a hardware fault (a stuck relay, a relay module that chatters) is not something firmware can fix. With `RELAY_FLOAT_OFF 1` (the example config uses `0`) the relay input is left floating while the valve is "off", which is the riskiest wiring: if you use it, treat the independent cutoff as required, not optional. The proper transistor or MOSFET stage is in docs/06, and an independent timer in the water line is described under "Independent cutoff" below. Check your own `device_config.h`.
-* **"Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller loses power before the window ends, catch-up waters again for the time left, within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. Not fixed because the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
+* **"Catch up after a restart" resumes a schedule after a manual Stop.** If you press Stop inside a schedule's window and the controller restarts before the window ends (a power cut, but also a crash, a Wi-Fi-triggered restart or a network update), catch-up waters again for the time left, within the maximum run time and the daily limit. With catch-up off (the default) this does not happen. Not fixed because the controller's short-term memory does not survive a power cut, and writing to flash at every Stop would wear it.
 * **With catch-up off, a schedule is skipped** if the clock only becomes valid inside its own minute (for example power returns at 06:00:05). The minute counts as handled so that a crash and quick restart cannot start the same run twice.
 * **The daily-water record** is saved to short-term memory every 10 minutes and at every run. A soft reset loses at most about 10 minutes of that; a power cut starts with an empty record.
 * **A stop and a restart between two 30-second status reports** looks like one continuous run, so that notification and log line can be missing.

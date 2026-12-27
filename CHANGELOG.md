@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.54
+**Backend, app and documentation** (from the review of 1.0.53). Firmware: version number only.
+* **The update instructions no longer let another local user get root (docs/03).** Every update section copied the new files to `/tmp`, then ran `sudo cp /tmp/*.py ...` and the tests as root; anyone with an account on the server (a taken-over FreePBX, say) could leave a `test_x.py` or a `jwt.py` there that was then copied in and run with root rights. The files now go to a private folder in your home directory (`~/noyyal-update`, mode 700), and the tests run as the service account (`sudo -u garden ... python -B -m unittest`). Firmware images for `noyyal-admin flash` go to `/srv/garden-fw`. A test fails if `sudo cp /tmp/` comes back.
+* **Stop flooding while a controller is offline:** the Stop merge used "is a state known" and treated the text "offline" as online. It now uses the same freshness rule as Start, so a stale retained "online" (a broker crash) does not count either.
+* **A Start during a delete is refused** (409 "This system is being removed"), like saving settings.
+* **`.gitignore` also keeps a Firebase service-account file under its default download name** (`*-firebase-adminsdk-*.json`).
+* **App: in-app notifications no longer depend on the token call.** The listener is attached first, so a failed token registration (no connection, backend down) cannot leave it unattached.
+* **App: a password change no longer looks like a sign-out** to a poll that is on its way with the old tokens.
+* **Docs:** the README says 60 s for a command's expiry; the catch-up limit now says any restart (crash, network update), not only a power cut.
+* Looked at and left alone: nothing.
+
 ## 1.0.53
 **Backend, broker helper, app and one small firmware change that is not yet tried** (from the review of 1.0.52).
 * **Firmware: a waiting schedule starts only if it is still the same schedule.** A schedule that came due while the valve was open waits up to 10 s, remembered only by its slot; a new config inside that window could put another schedule there and open the valve for its duration. It now keeps a copy and starts only if time, days, interval and duration are unchanged.

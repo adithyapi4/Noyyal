@@ -55,7 +55,7 @@ Run the tests. They should end with `OK`. (The test client (`httpx`, or `httpx2`
 without it those tests are skipped and the output says `skipped=19`. With the pinned versions they all pass. If one fails, keep the whole output and do not start the service until you know why.)
 
 ```bash
-cd /opt/garden-backend && sudo ./venv/bin/pip install httpx && sudo ./venv/bin/python -m unittest 2>&1 | tail -3 ; cd -
+cd /opt/garden-backend && sudo ./venv/bin/pip install httpx && sudo -u garden ./venv/bin/python -B -m unittest 2>&1 | tail -3 ; cd -
 ```
 
 Install the helper commands:
@@ -172,7 +172,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.53","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.54","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

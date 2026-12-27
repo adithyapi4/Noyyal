@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.53"
+VERSION = "1.0.54"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -1351,6 +1351,8 @@ def delete_device(dev_id: str, body: AdminConfirmIn, request: Request, user=Depe
 def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
     row = get_device(user, dev_id)                  # access first: an unknown or hidden system costs no budget
     if body.action == "on":
+        if dev_id in bridge.retiring:
+            raise HTTPException(409, "This system is being removed")
         rate_limit_user(user)
         # The same rule the app shows: online only while the last report is fresh (a retained "online" message
         # outlives a controller that lost power or a broker that crashed).
@@ -1373,7 +1375,10 @@ def valve(dev_id: str, body: ValveIn, user=Depends(current_user)):
         duration = None
         last = _stop_sent.get(dev_id)
         st_now, _on, _rep = bridge.snapshot(dev_id)
-        valve_open_now = bool(_on) and isinstance(st_now, dict) and st_now.get("valve") == "on"     # an offline controller's last "on" is not current
+        # "On" counts only while the controller is really online (the same freshness rule a Start uses): an offline
+        # controller's last "on" is not current, and neither is a stale retained "online" after a broker crash.
+        really_online = logic.build_status(st_now, _on, _rep, row["cfg_ver"], time.time())["online"] is True
+        valve_open_now = really_online and isinstance(st_now, dict) and st_now.get("valve") == "on"
         # Only coalesce while the valve is reported closed: if it is open (a schedule may have started in that
         # second) this Stop is a new one and must be sent.
         if last and not valve_open_now and time.monotonic() - last[0] < STOP_COALESCE_SEC:

@@ -12,6 +12,7 @@ Firmware/garden_valve/sign_key.h
 *.db-shm
 backend.env
 *service-account*.json
+*-firebase-adminsdk-*.json
 __pycache__/
 # Android signing and Firebase files (if the repo root is your Flutter project)
 key.properties

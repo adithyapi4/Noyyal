@@ -1865,7 +1865,7 @@ class Round31Tests(unittest.TestCase):
         doc = self._read("..", "docs", "03-Maintenance.md")
         section = doc.split("**Updating from 1.0.45 to 1.0.46")[1].split("**Updating from 1.0.44")[0]
         self.assertIn("Get-ChildItem *.py", section)
-        self.assertIn("sudo cp /tmp/*.py /opt/garden-backend/", section)
+        self.assertIn("sudo cp ~/noyyal-update/*.py /opt/garden-backend/", section)
 
     def test_no_stale_current_version_in_the_docs(self):
         v = self._read("..", "VERSION").strip()
@@ -2159,7 +2159,7 @@ class Round38Tests(unittest.TestCase):
         self.assertIn("dur: int = Field(ge=1, le=logic.HARD_CEILING_SEC)", src)
         self.assertIn('raise HTTPException(409, "This system is being removed")', src)
         self.assertIn('logic.next_config_version(row["cfg_ver"], time.time())', src)
-        self.assertIn("valve_open_now = bool(_on) and", src)
+        self.assertIn("valve_open_now = really_online and", src)
         a = src.index("def delete_device")
         body = src[a:a + 700]
         self.assertLess(body.index("confirm_admin("), body.rindex("row = get_device(user, dev_id)"))
@@ -2252,6 +2252,53 @@ class Round40Tests(unittest.TestCase):
         import re
         names = re.findall(r"^class (\w+)\(", self._read("test_logic.py"), re.M)
         self.assertEqual(len(names), len(set(names)))
+
+
+class Round41Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_updates_never_go_through_tmp(self):
+        doc = self._read("..", "docs", "03-Maintenance.md")
+        self.assertNotIn("sudo cp /tmp/", doc)
+        self.assertNotIn("sudo cp -r /tmp/", doc)
+        self.assertNotIn(":/tmp/", doc)
+        self.assertNotIn("sudo install -m 755 /tmp/", doc)
+        self.assertNotIn("/tmp/<file>.bin", doc)
+
+    def test_tests_on_the_server_run_as_the_service_account(self):
+        for name in ("03-Maintenance.md", "01-Initial-Deployment.md"):
+            doc = self._read("..", "docs", name)
+            self.assertNotIn("sudo ./venv/bin/python -m unittest", doc)
+            self.assertIn("sudo -u garden ./venv/bin/python -B -m unittest", doc)
+
+    def test_every_scp_has_a_private_folder_before_it(self):
+        lines = self._read("..", "docs", "03-Maintenance.md").split("\n")
+        for i, l in enumerate(lines):
+            if l.strip().startswith("scp ") and ":noyyal-update/" in l:
+                prev = lines[i - 1] if i else ""
+                self.assertIn("mkdir -m 700 noyyal-update", prev + (lines[i - 2] if i > 1 else ""))
+
+    def test_valve_source_guards_1_0_54(self):
+        src = self._read("app.py")
+        a = src.index("def valve(")
+        body = src[a:a + 4500]
+        self.assertIn("bridge.retiring", body[:900])
+        self.assertIn('really_online = logic.build_status(', body)
+        self.assertNotIn("bool(_on)", body)
+
+    def test_gitignore_and_readme_and_app(self):
+        self.assertIn("*-firebase-adminsdk-*.json", self._read("..", ".gitignore"))
+        self.assertIn("expiry (60 s)", self._read("..", "README.md"))
+        push = self._read("..", "App", "lib", "push.dart")
+        self.assertLess(push.index("_msgSub ??="), push.index("await fm.getToken()"))
+        api = self._read("..", "App", "lib", "api.dart")
+        self.assertIn("if (_authChanging) return false;", api)
 
 
 if __name__ == "__main__":

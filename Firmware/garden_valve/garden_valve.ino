@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.53"
+#define FW_VERSION "1.0.54"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -210,7 +210,7 @@ uint32_t pendingSec = 0;                     // > 0 while the valve is open: the
 struct RtcBudget { uint32_t magic, crc, base, pending, n; Run runs[MAX_RUNS]; };
 // The update bootloader (eboot) writes its command at the START of the RTC user area (blocks 0 to 31): a successful
 // network update overwrote the old budget at block 0 and the daily count started from zero. The budget therefore sits
-// in blocks 32 to 94, and the Wi-Fi retry marker in the last block (127). (1.0.53: not yet tried on a board.)
+// in blocks 32 to 94, and the Wi-Fi retry marker in the last block (127). (1.0.54: not yet tried on a board.)
 static_assert(RTC_BLOCK + (sizeof(RtcBudget) + 3) / 4 <= 127, "RtcBudget must end before the Wi-Fi retry marker (block 127)");
 
 // (No custom type in the signature: the Arduino IDE puts the prototypes of all functions above every struct.)
@@ -987,7 +987,7 @@ void setupOta() {
   ArduinoOTA.onStart([]() {
     // Only a firmware image may be sent this way. A filesystem upload would overwrite settings.json and
     // config.json before the signature (checked at the end) could refuse it. NOT yet compiled or tried on a
-    // controller (1.0.53): see docs/08.
+    // controller (1.0.54): see docs/08.
     if (ArduinoOTA.getCommand() != U_FLASH) {
       Serial.println("Network update refused: only firmware images are accepted");
       if (valveOn) closeValve("ota");      // recorded as what it really was, not charged at its planned length

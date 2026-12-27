@@ -155,6 +155,9 @@ class Api {
         // The same check for a refusal: when the stored token is already a different one, this 401 was about
         // an old token and the newer session is fine.
         if (_refresh != token) return _refresh != null;
+        // A password change is replacing the tokens right now: the poll that got here used the old ones. The new
+        // ones arrive in a moment, so this is not a sign-out.
+        if (_authChanging) return false;
         await _clearSession(); // refresh token expired or revoked: sign in again
         return false;
       }
@@ -332,10 +335,17 @@ class Api {
   }
 
   /// Changing your own password signs out your other devices; this one gets fresh tokens.
+  bool _authChanging = false; // true while a password change replaces the tokens (see _doRefresh)
+
   Future<void> changePassword(String oldPassword, String newPassword) async {
-    final data = await _send('POST', '/api/me/password',
-        body: {'old_password': oldPassword, 'new_password': newPassword});
-    await _storeTokens(data as Map<String, dynamic>);
+    _authChanging = true;
+    try {
+      final data = await _send('POST', '/api/me/password',
+          body: {'old_password': oldPassword, 'new_password': newPassword});
+      await _storeTokens(data as Map<String, dynamic>);
+    } finally {
+      _authChanging = false;
+    }
   }
 
   /// Send only what changes. Name, maxRunSec, maxDailySec and catchUp are admin-only on the server.

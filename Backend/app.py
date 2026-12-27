@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.54"
+VERSION = "1.0.55"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -85,6 +85,8 @@ _stop_audited = {}      # system id -> when its last Stop was written to the act
 
 # Admin actions that restart or reload the broker (a restart drops every controller for a few seconds).
 broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
+signin_limiter = logic.RateLimiter(max_events=20, window_sec=3600, max_keys=500)      # successful sign-ins per user per hour
+pwchange_limiter = logic.RateLimiter(max_events=5, window_sec=3600, max_keys=500)     # password changes per user per hour
 refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)   # refreshes per user per minute
 
 
@@ -398,16 +400,18 @@ class Bridge:
                 return
             ts = state.get("ts")
             numeric = isinstance(ts, (int, float)) and not isinstance(ts, bool)
-            if numeric and abs(ts - now) < 300:
+            if not msg.retain:
+                # A live report is dated by THIS computer's clock: the controller's own clock may be wrong
+                # (or stuck), and a wrong time would show wrong "Finished" times and a wrong online state.
+                reported = now
+            elif numeric and abs(ts - now) < 300:
                 reported = ts
-            elif msg.retain:
+            else:
                 # A stored (retained) report from an earlier session, or one with no usable time:
                 # never present it as fresh. A real old time stays; no usable time means "unknown".
                 reported = ts if numeric and 0 < ts < now else None
-            else:
-                reported = now          # a live report whose clock is off: it is from just now
             self.states[dev] = (state, reported)
-            if numeric and not msg.retain and 20 < abs(ts - now) < 300:
+            if numeric and not msg.retain and abs(ts - now) > 20:
                 # The controller's clock and this computer's clock disagree: commands carry an expiry time, so
                 # a large difference makes Starts fail. Say so, at most once an hour per system.
                 if len(self._skew_warned) > 2000:
@@ -415,7 +419,7 @@ class Bridge:
                 if now - self._skew_warned.get(dev, 0) > 3600:
                     self._skew_warned[dev] = now
                     log.warning("Clock difference of %d s between %s and this computer: Starts may be refused "
-                                "(expired/bad). Check NTP on both.", int(ts - now), dev)
+                                "(expired/bad), and status or Finished times may be wrong. Check NTP on both.", int(ts - now), dev)
             old_fw, new_fw = self.fw_seen.get(dev), state.get("fw")
             if new_fw:
                 self.fw_seen[dev] = new_fw
@@ -605,6 +609,36 @@ notifier = push.Notifier(push.FcmSender(FCM_CREDENTIALS), _recipients, _drop_dea
 def _on_report(dev, state, reported):
     notifier.feed(dev, state, reported)
     _heal_config_version(dev, state)
+    _note_skips(dev, state)
+
+
+_skips_seen = {}     # system id -> the controller's skip counter at the last report
+_skips_pending = {}  # system id -> [skips not yet written to the log, last reason, time of the last line]
+
+
+def _note_skips(dev, state):
+    """A schedule that did not start (valve busy, daily limit) leaves no other trace: the controller counts them
+    and this writes at most one activity-log line an hour per system. The first report after this program
+    starts is only the baseline."""
+    n = state.get("skips")
+    if not isinstance(n, (int, float)):
+        return
+    last = _skips_seen.get(dev)
+    if len(_skips_seen) > 2000:
+        _skips_seen.clear(); _skips_pending.clear()
+    _skips_seen[dev] = n
+    if last is None:
+        return
+    new = n - last if n >= last else n          # a lower counter means the controller restarted
+    if new <= 0:
+        return
+    p = _skips_pending.setdefault(dev, [0, None, -3600.0])
+    p[0] += int(new)
+    p[1] = state.get("skipWhy")
+    now = time.monotonic()
+    if now - p[2] >= 3600:
+        audit("controller", "schedule_skipped", dev, count=p[0], why=p[1])
+        p[0], p[2] = 0, now
 
 
 _publish_lock = threading.Lock()
@@ -1062,6 +1096,8 @@ def login(body: LoginIn, request: Request):
             now_row = con.execute("SELECT pw_hash FROM users WHERE id=?", (row["id"],)).fetchone()
             if not now_row or now_row["pw_hash"] != seen_hash:
                 raise HTTPException(401, "This password was changed just now. Sign in again")
+            if not signin_limiter.allow(row["id"]):
+                raise HTTPException(429, "Too many sign-ins for this user in the last hour. Try again later")
             con.execute("DELETE FROM refresh_tokens WHERE expires_at < ?", (int(time.time()),))
             tokens = issue_tokens(con, row["id"])
         note_known_address(ip)
@@ -1112,6 +1148,9 @@ def refresh(body: RefreshIn, request: Request):
     token_hash = _sha256(body.refresh_token)
     reused = None
     with db.connect() as con:
+        # An unknown token (the usual junk) is answered from a plain read, without taking the write lock.
+        if con.execute("SELECT 1 FROM refresh_tokens WHERE token_hash=?", (token_hash,)).fetchone() is None:
+            raise HTTPException(401, "Session expired")
         # One writer at a time from the first read: a password reset that deletes this user's tokens cannot
         # slip in between reading the token and issuing the new one.
         con.execute("BEGIN IMMEDIATE")
@@ -1177,6 +1216,8 @@ def logout(body: LogoutIn):
     th = _sha256(body.refresh_token)
     with db.connect() as con:
         row = con.execute("SELECT user_id, family FROM refresh_tokens WHERE token_hash=?", (th,)).fetchone()
+        if row is None:
+            return Response(status_code=204)      # nothing to end: no write lock for unknown tokens
         if row and body.push_token:
             # Signing out also stops this phone's notifications, even if the earlier
             # "unregister" call could not get through.
@@ -1574,6 +1615,8 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         raise HTTPException(403, "Current password is wrong")
     pw_throttle.success(user["username"])
     ip_ok(ipk)
+    if not pwchange_limiter.allow(user["id"]):
+        raise HTTPException(429, "Too many password changes in the last hour. Try again later")
     if body.new_password == body.old_password:
         raise HTTPException(422, "The new password must be different from the current one")
     policy(body.new_password, user["username"])

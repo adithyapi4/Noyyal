@@ -2303,3 +2303,64 @@ class Round41Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round42Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def _bridge(self):
+        import app
+        b = app.Bridge.__new__(app.Bridge)
+        return app, b
+
+    def test_live_report_dated_by_server_clock(self):
+        src = self._read("app.py")
+        i = src.index("if not msg.retain:\n                # A live report is dated")
+        j = src.index("self.states[dev] = (state, reported)")
+        block = src[i:j]
+        self.assertIn("reported = now", block)
+        self.assertLess(block.index("reported = now"), block.index("reported = ts"))
+
+    def test_unknown_tokens_skip_write_lock(self):
+        src = self._read("app.py")
+        r = src[src.index("def refresh("):src.index("def logout(")]
+        self.assertLess(r.index("SELECT 1 FROM refresh_tokens"), r.index("BEGIN IMMEDIATE"))
+        lo = src[src.index("def logout("):src.index("# ----------------------------------------------------------------- devices")]
+        self.assertLess(lo.index("if row is None"), lo.index("DELETE FROM refresh_tokens"))
+
+    def test_signin_and_password_limits_exist(self):
+        src = self._read("app.py")
+        self.assertIn("signin_limiter = logic.RateLimiter(max_events=20, window_sec=3600", src)
+        self.assertIn("pwchange_limiter = logic.RateLimiter(max_events=5, window_sec=3600", src)
+        self.assertIn("signin_limiter.allow(", src)
+        self.assertIn("pwchange_limiter.allow(", src)
+
+    def test_app_signs_out_on_server_first(self):
+        src = self._read("..", "App", "lib", "home_screen.dart")
+        i = src.index("Future<void> _signOut()")
+        body = src[i:i + 700]
+        self.assertLess(body.index("Api.instance.logout"), body.index("Push.unregister"))
+
+    def test_readme_stop_wording(self):
+        self.assertIn("only while the valve is reported closed", self._read("..", "README.md"))
+
+    def test_skips_state_and_audit_line(self):
+        s = logic.sanitize_state({"valve": "off", "skips": 3, "skipWhy": "busy"})
+        self.assertEqual((s["skips"], s["skipWhy"]), (3, "busy"))
+        self.assertIsNone(logic.sanitize_state({"valve": "off", "skips": -1}))
+        import db
+        self.assertIn("schedule_skipped", db.ROUTINE_ACTIONS)
+        line = logic.audit_line({"id": 1, "ts": 0, "action": "schedule_skipped", "actor": "controller", "detail": {"count": 2, "why": "busy"}}, 0)
+        self.assertIn("2 scheduled run", str(line))
+
+    def test_firmware_reports_skips(self):
+        fw = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn('d["skips"]', fw)
+        self.assertIn('noteSkip("busy")', fw)
+        self.assertNotIn("Catch-up skipped (daily limit)", fw)

@@ -8,6 +8,8 @@ published on the internet through Tailscale Funnel, and one admin account.
 
 ## 0. Before you start
 
+**This server must be one you can restart Mosquitto on.** If it also runs other services (FreePBX, for example), check their firewall and ports before step 3 and 3b: the broker's LAN listener and the firewall rules below can clash with them (docs/03, "Other services on the same computer").
+
 * The server has a fixed LAN address (set a DHCP reservation in your router). Controllers connect to it. Write it down: `<SERVER-LAN-IP>`.
 * These ports are free: `8765` (backend, local only), `1883` (broker, local only), `8883` (broker, LAN).
   Check with `sudo ss -ltnp | grep -E ':(8765|1883|8883)\b'`, which should print nothing.
@@ -172,7 +174,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now garden-backend
 sudo journalctl -u garden-backend -n 20 --no-pager      # look for "MQTT connected"
 grep NoNewPrivs /proc/$(systemctl show -p MainPID --value garden-backend)/status   # must say 0, or adding a system fails (docs/03)
-curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.54","logins_without_address":0}   (the details are shown only when asked from the server itself)
+curl -s http://127.0.0.1:8765/api/health                # {"ok":true,"mqtt":true,"version":"1.0.55","logins_without_address":0}   (the details are shown only when asked from the server itself)
 
 noyyal-admin create-user <your-name> --admin            # asks for a password (at least 12 characters, not a common one, not containing the user name)
 ```

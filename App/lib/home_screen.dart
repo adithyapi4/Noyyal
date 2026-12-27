@@ -118,8 +118,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _signOut() async {
     final pushToken = Push.currentToken;
-    await Push.unregister();
+    // The backend sign-out comes FIRST: it is what ends the session (and is kept and retried if it cannot get
+    // through). The notification clean-up is best effort and may be cut short if the app is closed.
     await Api.instance.logout(pushToken: pushToken);
+    await Push.unregister();
   }
 
   Widget _leadingIcon(Device d, ColorScheme cs) {

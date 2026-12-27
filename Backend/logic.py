@@ -454,9 +454,10 @@ def sanitize_state(raw):
         "rssi": ("num", -150, 0),
         "uptime": ("num", 0, 2 ** 40),
         "relayOps": ("num", 0, 2 ** 32),        # times the firmware changed the relay output since boot
+        "skips": ("num", 0, 2 ** 32),           # schedules that did not start since boot
         "ts": ("num", 0, 2 ** 40),
         "src": ("txt", 24, None), "last": ("txt", 24, None),
-        "fw": ("txt", 16, None), "ip": ("txt", 45, None), "rst": ("txt", 24, None),   # rst: why the last restart happened
+        "fw": ("txt", 16, None), "ip": ("txt", 45, None), "rst": ("txt", 24, None), "skipWhy": ("txt", 16, None),   # rst: why the last restart happened
     }
     for key, (kind, a, b) in specs.items():
         if key not in raw:
@@ -625,6 +626,10 @@ def audit_line(row, now):
     elif a == "login_name_brake":
         kind, text = "security", (f"Many failed sign-ins for the name {who}: only known addresses may "
                                   "try it for a while")
+    elif a == "schedule_skipped":
+        why = {"busy": "the valve was still open from an earlier run", "daily_limit": "the daily water limit was reached",
+               "already_started": "it had already started that minute"}.get(d.get("why"), "the controller did not say why")
+        kind, text = "system", (f"{d.get('count', '?')} scheduled run(s) did not start: {why} (last reason)")
     elif a == "valve_log_suppressed":
         kind, text = "security", (f"{d.get('count', '?')} more {'Start' if d.get('op') == 'on' else 'Stop'} "
                                   "commands were not listed individually (flood protection; they were carried out)")

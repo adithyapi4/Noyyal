@@ -1,5 +1,7 @@
 # 6. USB flashing guide (first flash, and recovery)
 
+> **Before you run it unattended: fit an independent cutoff** (a timer or a second switch that the controller cannot override). The firmware bounds every run, but a stuck relay or a shorted MOSFET is beyond what any firmware can stop. See README "How it keeps the water under control" and docs/03 "Independent cutoff".
+
 Use this for a controller's **first** flash, for a controller you cannot reach over the network, and after a broker key change.
 
 You need: a Wemos/LOLIN **D1 mini**, a data-capable micro-USB cable, the Arduino IDE, and the files from `Noyyal/Firmware`.
@@ -72,7 +74,7 @@ the transistor inverts the logic, so the old firmware settings on the new wiring
 Whatever you use, **the relay must be silent when off:** after Stop, listen for a minute, and see the soak test in docs/08 section A2.
 
 **An independent cutoff is strongly recommended** (README, "How it keeps the water under control", and docs/03 "Independent cutoff").
-* `FW_VERSION`: shown in the app. Currently `"1.0.54"`.
+* `FW_VERSION`: shown in the app. Currently `"1.0.55"`.
 
 ## 3b. Driving the relay properly (recommended for every new build)
 
@@ -113,7 +115,7 @@ Either way, run the silent-when-off tests in docs/08 section A2 before the valve
 
 1. Connect the D1 mini by USB.
 2. Click **Upload** (the arrow). It compiles, then writes. "Hard resetting via RTS pin..." means done.
-3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.54`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
+3. Open Tools, **Serial Monitor**, speed **115200**. You should see `Garden valve controller 1.0.55`, `Firmware updates must be signed` and `Network updates: signed firmware only, closed until the server opens a window`.
 
 The first compile takes a few minutes. If it says `server_key.h is empty`, redo step 2. If it says `Set SETUP_AP_PASSWORD`, redo step 3. If it says `sign_key.h is empty`, redo step 2b.
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.55
+**Backend, app, documentation and a small firmware change that is not yet compiled or tried** (from the review of 1.0.54).
+* **A live status report is dated by the server's clock.** The controller's own time stamp was trusted when it was within five minutes of the server's, so a controller whose clock was off by a few minutes showed wrong "Finished" times and a wrong online state. Only a stored (retained) report keeps the controller's time. The clock warning in the log now also appears for differences over 5 minutes and says status times may be wrong.
+* **Unknown refresh and sign-out tokens no longer take the database write lock.** They are answered from a plain read (401 / 204); `refresh` takes its write lock only for a token that exists and re-reads the row under it.
+* **Successful sign-ins and password changes are limited per user** (20 and 5 an hour, 429), so a stolen password cannot fill the 20 token slots or the log in a loop.
+* **App: sign-out calls the server first**, then clears the notification registration (best effort), so closing the app early cannot leave the session open.
+* **Skipped schedules are reported (firmware, not yet tried):** the controller counts schedules and catch-ups that did not start (`skips`, `skipWhy`); the backend writes at most one `schedule_skipped` activity-log line an hour per system, shown in the history.
+* **Docs:** the README no longer says every Stop is merged (only while the valve is reported closed); the independent-cutoff advice is at the top of docs/06; the shared-server (FreePBX) note is at the start of docs/01; Known limits and docs/08 updated.
+
 ## 1.0.54
 **Backend, app and documentation** (from the review of 1.0.53). Firmware: version number only.
 * **The update instructions no longer let another local user get root (docs/03).** Every update section copied the new files to `/tmp`, then ran `sudo cp /tmp/*.py ...` and the tests as root; anyone with an account on the server (a taken-over FreePBX, say) could leave a `test_x.py` or a `jwt.py` there that was then copied in and run with root rights. The files now go to a private folder in your home directory (`~/noyyal-update`, mode 700), and the tests run as the service account (`sudo -u garden ... python -B -m unittest`). Firmware images for `noyyal-admin flash` go to `/srv/garden-fw`. A test fails if `sudo cp /tmp/` comes back.

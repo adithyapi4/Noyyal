@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.54"
+#define FW_VERSION "1.0.55"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -157,6 +157,9 @@ const char*  lastReason = "boot";
 // ------------------------------------------------------------
 // Relay / valve
 // ------------------------------------------------------------
+uint32_t skipCount = 0;    // schedules / catch-ups that did NOT start since boot (reported, so the history can say so)
+char skipWhy[16] = "";     // the reason of the last one: busy, daily_limit, already_started
+static void noteSkip(const char *why) { skipCount++; strlcpy(skipWhy, why, sizeof(skipWhy)); Serial.printf("Skipped: %s\n", why); }
 uint32_t relayOps = 0;    // how many times THIS firmware changed the relay output since boot (reported in the state)
 
 void relayOff() {
@@ -318,6 +321,8 @@ void publishState() {
   d["rssi"]         = WiFi.RSSI();
   d["ip"]           = WiFi.localIP().toString();
   d["uptime"]       = millis() / 1000;
+  d["skips"]        = skipCount;
+  if (skipCount) d["skipWhy"] = skipWhy;
   d["relayOps"]     = relayOps;                      // if the relay clicks while this stands still, it is not the firmware
   d["rst"]          = resetReasonText();             // why the last restart happened
   d["fw"]           = FW_VERSION;
@@ -779,7 +784,7 @@ void catchUpOnce(time_t local) {
   }
   if (best >= 10 && !valveOn) {
     Serial.printf("Catch-up: missed schedule still open, watering %d s\n", (int)best);
-    if (!openValve((uint32_t)best, "catchup")) Serial.println("Catch-up skipped (daily limit)");
+    if (!openValve((uint32_t)best, "catchup")) noteSkip("daily_limit");
   }
 }
 
@@ -814,10 +819,10 @@ void checkSchedules() {
       uint16_t d = n.dur;
       waitIdx = -1;
       if (!stillDue) Serial.println("Waiting schedule was changed or switched off: not started");
-      else if (!openValve(d, "schedule")) Serial.println("Schedule skipped (daily limit)");
+      else if (!openValve(d, "schedule")) noteSkip("daily_limit");
     } else if (millis() - waitSince >= SCHEDULE_WAIT_MS) {
       waitIdx = -1;
-      Serial.println("Schedule skipped: valve still open after the wait");
+      noteSkip("busy");
     }
   }
   uint32_t key = (uint32_t)(local / 60);     // changes once per minute
@@ -831,9 +836,9 @@ void checkSchedules() {
     if (!s.en || s.dur == 0) continue;
     if (!runsOnDay(s, (int32_t)(local / 86400))) continue;
     if (s.h == t.tm_hour && s.m == t.tm_min) {
-      if (firedKey[i] == key) { Serial.println("Schedule skipped: already started this minute"); break; }
+      if (firedKey[i] == key) { noteSkip("already_started"); break; }
       firedKey[i] = key;                     // a clock step backwards cannot start it twice
-      if (!valveOn) { if (!openValve(s.dur, "schedule")) Serial.println("Schedule skipped (daily limit)"); }
+      if (!valveOn) { if (!openValve(s.dur, "schedule")) noteSkip("daily_limit"); }
       else { waitIdx = (int8_t)i; waited = s; waitSince = millis(); Serial.println("Schedule due while the valve is open: waiting up to 10 s"); }
       break;
     }

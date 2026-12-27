@@ -360,7 +360,7 @@ def audit_purge(con, older_than_ts):
 
 # Lines that routine use produces in bulk. When the log is over its size limit these go first, so
 # security and admin lines (sign-ins, blocks, users, systems, firmware) are kept the longest.
-ROUTINE_ACTIONS = ("valve_command", "valve_log_suppressed", "watering_started", "watering_stopped", "config_changed")
+ROUTINE_ACTIONS = ("valve_command", "valve_log_suppressed", "schedule_skipped", "watering_started", "watering_stopped", "config_changed")
 
 
 def audit_trim(con, max_rows):

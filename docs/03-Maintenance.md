@@ -7,7 +7,7 @@ All on the server. `noyyal-admin` is the shortcut installed in the deployment gu
 
 ```bash
 sudo systemctl status garden-backend mosquitto --no-pager     # both should say active (running)
-curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.55","logins_without_address":0}
+curl -s http://127.0.0.1:8765/api/health                      # {"ok":true,"mqtt":true,"version":"1.0.56","logins_without_address":0}
 sudo journalctl -u garden-backend -f                          # live backend log (Ctrl+C to stop)
 sudo journalctl -u garden-backend --since "1 hour ago" --no-pager
 sudo journalctl -u mosquitto -n 50 --no-pager
@@ -199,6 +199,7 @@ sudo systemctl start garden-backend && sudo journalctl -u garden-backend -n 15 -
 The database upgrades itself (1.0.2 adds the daily water limit to every system, 3 hours). If the new version changes the broker settings
 (1.0.2 added `message_size_limit` and `tls_version`; 1.0.3 adds `use_username_as_clientid` and the LAN-card setting `bind_interface`), compare `deploy/mosquitto-garden.conf` with `/etc/mosquitto/conf.d/garden.conf`, copy
 the new lines over, switch on `bind_interface` as in docs/01 step 3b, and run `sudo systemctl restart mosquitto` (controllers reconnect by themselves).
+**Updating from 1.0.55 to 1.0.56:** **backend (and the broker helper), an app rebuild and a small firmware change that is not yet compiled or tried** (the test suite no longer fails on a clean install because of the new sign-in limits; rejected new passwords no longer use up the hourly password-change budget; deleting a system whose broker login is already gone works; the Stop button no longer re-enables Start early; settings typed on the setup page survive a failed Wi-Fi connection). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.56\Backend`; **install the broker helper again** (it changed) as in "Updating from 1.0.52 to 1.0.53". The health check should show `"version":"1.0.56"`. This is also the moment to check the password file's owner (Known limits, "Broker password file ownership") before any Debian or Mosquitto upgrade. The firmware can stay as it is until you are at the controller.
 **Updating from 1.0.54 to 1.0.55:** **backend and an app rebuild, and a small firmware change that is not yet compiled or tried** (live status reports are dated by the server's clock, unknown tokens no longer take the database write lock, sign-ins and password changes are limited per user, the app signs out on the server first, and skipped schedules are reported). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.55\Backend`. The health check should show `"version":"1.0.55"`. The firmware can stay as it is: the backend simply sees no skip counter until a controller runs 1.0.55.
 **Updating from 1.0.53 to 1.0.54:** **backend, the update instructions in this file, and an app rebuild** (notifications while the app is open no longer depend on the token call; a password change no longer looks like a sign-out to a poll that is in flight). The firmware only changes its version number. **Read the change in how an update is copied first:** every update section now copies the files into a private folder in your home directory (`~/noyyal-update`, mode 700) and not through `/tmp`, and runs the tests as the service account (`sudo -u garden ./venv/bin/python -B -m unittest`) and not as root. Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.54\Backend`. The health check should show `"version":"1.0.54"`.
 **Updating from 1.0.52 to 1.0.53:** **backend (and the broker helper), an app rebuild and a small firmware change that is not yet tried** (a waiting schedule is checked against a copy: leave the controllers as they are until someone can check them, docs/08). Same steps as "Updating from 1.0.45 to 1.0.46" below, with the folder `Noyyal-1.0.53\Backend`, and install the broker helper again as in the next update note. The health check should show `"version":"1.0.53"`.
@@ -707,7 +708,7 @@ internet servers as a fallback. It also means nobody outside the house can shift
    local stratum 10
    ```
    then `sudo systemctl restart chrony`. UDP port 123 must be reachable from the controllers (the FreePBX firewall is off on this server). `local stratum 10` makes the server hand out its own clock when it has no internet; keep the server's clock right (battery-backed hardware clock) for that case.
-2. In `garden_valve.ino` change `#define USE_SERVER_NTP 0` to `1`, then flash the controller (the update procedure in docs/05, or USB).
+2. In `device_config.h` change `#define USE_SERVER_NTP 0` to `1`, then flash the controller (the update procedure in docs/05, or USB).
 3. Check: after a controller starts, `sudo chronyc clients` lists its address. To test the fallback, stop chrony (`sudo systemctl stop chrony`) and power-cycle a controller: its clock should still be set within a minute or two from the internet.
 Leave it at `0` if you do not want a time service on the server: everything works as before, with internet time only.
 
@@ -800,7 +801,7 @@ Things that were looked at, understood and deliberately left as they are, with t
 | Start says "No answer from the controller" | Old firmware (no answers), the controller lost its connection, or the server and controller clocks differ by more than about 60 s (the answer `expired` or `bad`: check `timedatectl` on the server and `time_ok` in the app) |
 | Start refused "clock is not set yet" | The controller has no internet time yet; wait a minute |
 | Start refused "daily water limit ... used up" | The system already watered its maximum in the last 24 hours (see "Daily water limit"). Wait, or an admin raises the limit; a power cut also resets it |
-| Setup page `GardenValve-Setup` shows after every power cut | The router takes longer than `WIFI_CONNECT_TIMEOUT_SEC` (default 240 s) to start: raise it in the sketch and flash again (docs/06) |
+| Setup page `GardenValve-Setup` shows after every power cut | The router takes longer than `WIFI_CONNECT_TIMEOUT_SEC` (default 240 s) to start: raise it in `device_config.h` and flash again (docs/06) |
 | `/api/health` shows `"mqtt":false` | Broker down or `GARDEN_MQTT_PASS` wrong: `sudo journalctl -u mosquitto -n 30` |
 | Backend does not start | `sudo journalctl -u garden-backend -n 50`. Common: `GARDEN_JWT_SECRET` missing, or the port 8765 is in use |
 | New system never appears online | The helper that adds broker logins failed: check the sudoers line (docs/01, 3d) and `sudo systemctl restart mosquitto` once |

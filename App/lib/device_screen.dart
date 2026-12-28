@@ -25,7 +25,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
   late final Poller _poller;
   Timer? _tick;
   int _durSec = 600; // how long "Start watering" will run
-  bool _busy = false; // a command or save is in flight
+  int _inFlight = 0; // commands and saves in flight: the buttons come back only when the LAST one is done
+  bool get _busy => _inFlight > 0;
   String? _error; // shown as a banner when the server cannot be reached
 
   bool get _isAdmin => Api.instance.me?.isAdmin ?? false;
@@ -89,7 +90,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
 
   /// Runs a command, then re-reads the status shortly after.
   Future<void> _command(Future<void> Function() action) async {
-    setState(() => _busy = true);
+    setState(() => _inFlight++);
     try {
       await action();
       await Future<void>.delayed(const Duration(milliseconds: 800));
@@ -99,7 +100,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
     } catch (_) {
       _snack('Something went wrong. Check the connection and try again.');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _inFlight = _inFlight > 0 ? _inFlight - 1 : 0);
     }
   }
 
@@ -111,7 +112,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
       List<Schedule>? schedules,
       int? baseVer,
       String? adminPassword}) async {
-    setState(() => _busy = true);
+    setState(() => _inFlight++);
     try {
       final d = await Api.instance
           .saveConfig(_d.id,
@@ -135,7 +136,7 @@ class _DeviceScreenState extends State<DeviceScreen> {
     } catch (_) {
       _snack('Something went wrong. Check the connection and try again.');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _inFlight = _inFlight > 0 ? _inFlight - 1 : 0);
     }
   }
 

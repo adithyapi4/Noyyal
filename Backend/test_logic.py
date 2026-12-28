@@ -2364,3 +2364,52 @@ class Round42Tests(unittest.TestCase):
         self.assertIn('d["skips"]', fw)
         self.assertIn('noteSkip("busy")', fw)
         self.assertNotIn("Catch-up skipped (daily limit)", fw)
+
+
+class Round43Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_limiter_is_reset_in_api_test_setup(self):
+        import re
+        app_src, api_tests = self._read("app.py"), self._read("test_api.py")
+        names = set(re.findall(r"^(\w+_limiter) = logic\.RateLimiter\(", app_src, re.M))
+        self.assertIn("signin_limiter", names)
+        setup = api_tests[api_tests.index("def setUp(self):"):api_tests.index("def tearDown")]
+        for n in names:
+            if n in ("event_limiter",):         # not per-user state the API tests touch
+                continue
+            self.assertIn("appmod.%s = " % n, setup, n + " is not reset in test_api.setUp")
+
+    def test_password_limiter_counts_after_policy(self):
+        src = self._read("app.py")
+        f = src[src.index("def change_my_password("):src.index("def name_for_log(")]
+        self.assertLess(f.index("policy(body.new_password"), f.index("pwchange_limiter.allow("))
+        self.assertLess(f.index("pwchange_limiter.allow("), f.index("hash_password(body.new_password)"))
+
+    def test_helper_del_is_repeatable(self):
+        self.assertIn('grep -q "^${id}:" "$PASSWD_FILE"', self._read("deploy", "garden-broker-user"))
+
+    def test_config_options_are_documented_in_device_config(self):
+        for name in ("03-Maintenance.md", "06-USB-Flashing-Guide.md"):
+            doc = self._read("..", "docs", name)
+            self.assertNotIn("In `garden_valve.ino` change `#define USE_SERVER_NTP", doc)
+            self.assertNotIn("raise it in the sketch", doc)
+            self.assertNotIn("pin and level in the sketch", doc)
+
+    def test_app_counts_requests_in_flight(self):
+        src = self._read("..", "App", "lib", "device_screen.dart")
+        self.assertIn("_inFlight", src)
+        self.assertNotIn("_busy = false", src)
+        self.assertNotIn("_busy = true", src)
+
+    def test_firmware_saves_setup_values_before_failed_restart(self):
+        fw = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        a = fw.index("if (shouldSaveSettings || changed) saveSettings();")
+        b = fw.index('Serial.println("Wi-Fi/portal failed, restarting");')
+        self.assertLess(a, b)

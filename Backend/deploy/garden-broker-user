@@ -88,7 +88,8 @@ case "$action" in
     how=restart
     ;;
   del)
-    mosquitto_passwd -D "$PASSWD_FILE" "$id"
+    # A login that is not in the file is already deleted (a partial restore, a repeated call): not an error.
+    if grep -q "^${id}:" "$PASSWD_FILE"; then mosquitto_passwd -D "$PASSWD_FILE" "$id"; fi
     how=restart
     ;;
   *)

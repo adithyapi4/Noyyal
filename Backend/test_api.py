@@ -56,6 +56,8 @@ class ApiTests(unittest.TestCase):
         appmod.pw_throttle = logic.LoginThrottle()
         appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
         appmod.refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)
+        appmod.signin_limiter = logic.RateLimiter(max_events=20, window_sec=3600, max_keys=500)
+        appmod.pwchange_limiter = logic.RateLimiter(max_events=5, window_sec=3600, max_keys=500)
         appmod._stop_audited.clear()
         appmod._stop_sent.clear()
         appmod.broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
@@ -200,6 +202,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 422)
         r = self.c.post("/api/users", headers=ha, json={"admin_password": PW, "username": "carol", "password": NEW_PW})
         self.assertEqual(r.status_code, 201, r.text)
+
+    def test_rejected_new_passwords_do_not_use_up_the_hourly_budget(self):
+        h, _ = self.auth("alice")
+        for _ in range(6):                                  # more than the 5 changes an hour
+            r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": "short"})
+            self.assertEqual(r.status_code, 422)
+        r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": NEW_PW})
+        self.assertEqual(r.status_code, 200, r.text)
 
     def test_admin_reset_ends_everything(self):
         _, tokens = self.auth("alice")
@@ -520,6 +530,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(after - before, 1)
 
     def test_refresh_tokens_are_capped_per_user(self):
+        appmod.signin_limiter = logic.RateLimiter(max_events=100, window_sec=3600, max_keys=500)   # signs in 23 times on purpose
         for _ in range(db.MAX_REFRESH_TOKENS_PER_USER + 3):
             self.assertEqual(self.login("alice").status_code, 200)
             appmod.name_fails = logic.FailCounter(max_fails=appmod.NAME_FAIL_MAX, window_sec=900, max_keys=5000)

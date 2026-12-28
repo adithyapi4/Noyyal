@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.55"
+VERSION = "1.0.56"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -1615,11 +1615,13 @@ def change_my_password(body: PasswordChangeIn, request: Request, user=Depends(cu
         raise HTTPException(403, "Current password is wrong")
     pw_throttle.success(user["username"])
     ip_ok(ipk)
-    if not pwchange_limiter.allow(user["id"]):
-        raise HTTPException(429, "Too many password changes in the last hour. Try again later")
     if body.new_password == body.old_password:
         raise HTTPException(422, "The new password must be different from the current one")
     policy(body.new_password, user["username"])
+    # Counted only now: rejected new passwords (same as the old one, policy) must not use up the hourly budget,
+    # or someone changing a possibly stolen password could be locked out by their own typing.
+    if not pwchange_limiter.allow(user["id"]):
+        raise HTTPException(429, "Too many password changes in the last hour. Try again later")
     new_hash = hash_password(body.new_password)
     with db.connect() as con:
         # Only if the password is still the one that was just checked (an admin's reset in between must win).

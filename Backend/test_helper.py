@@ -41,5 +41,35 @@ class StdinDetection(unittest.TestCase):
         self.assertEqual(self.run_with("exit 0\n"), "no")
 
 
+@unittest.skipUnless(shutil.which("bash"), "bash needed")
+class DeleteIsRepeatable(unittest.TestCase):
+    def run_del(self, passwd_text):
+        tmp = tempfile.mkdtemp()
+        fake = os.path.join(tmp, "mosquitto_passwd")
+        with open(fake, "w") as f:      # a stand-in that fails like the real one when the login is missing
+            f.write('#!/bin/bash\n[ "$1" = "-D" ] || exit 2\ngrep -q "^$3:" "$2" || exit 1\ngrep -v "^$3:" "$2" > "$2.n"; mv "$2.n" "$2"\n')
+        os.chmod(fake, 0o755)
+        pw = os.path.join(tmp, "passwd")
+        with open(pw, "w") as f:
+            f.write(passwd_text)
+        text = open(HELPER).read()
+        m = re.search(r"^  del\)\n(.*?)^    how=restart", text, re.S | re.M)
+        script = 'PASSWD_FILE="%s"; id=dev-1\nset -e\n%s\necho done\n' % (pw, m.group(1))
+        r = subprocess.run(["bash", "-c", script], env={"PATH": tmp + ":/usr/bin:/bin"}, capture_output=True, text=True)
+        left = open(pw).read()
+        shutil.rmtree(tmp)
+        return r.returncode, r.stdout.strip(), left
+
+    def test_present_login_is_removed(self):
+        rc, out, left = self.run_del("dev-1:hash\ndev-2:hash\n")
+        self.assertEqual((rc, out), (0, "done"))
+        self.assertEqual(left, "dev-2:hash\n")
+
+    def test_absent_login_is_not_an_error(self):
+        rc, out, left = self.run_del("dev-2:hash\n")
+        self.assertEqual((rc, out), (0, "done"))
+        self.assertEqual(left, "dev-2:hash\n")
+
+
 if __name__ == "__main__":
     unittest.main()

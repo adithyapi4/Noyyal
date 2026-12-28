@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.55"
+#define FW_VERSION "1.0.56"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -914,11 +914,6 @@ void startWifi(bool forcePortal) {
       ok = wm.autoConnect("GardenValve-Setup", SETUP_AP_PASSWORD);
     }
   }
-  if (!ok) {
-    Serial.println("Wi-Fi/portal failed, restarting");
-    delay(500);
-    ESP.restart();
-  }
   // Save whenever the entries differ from what was loaded. Relying on the Wi-Fi "saved" callback alone loses the
   // values when only the Setup page was submitted (they would work until the next restart, then be gone).
   bool changed = strcmp(settings.server, pSrv.getValue()) != 0 || strcmp(settings.devId, pId.getValue()) != 0 ||
@@ -927,6 +922,13 @@ void startWifi(bool forcePortal) {
   strlcpy(settings.devId,  pId.getValue(),   sizeof(settings.devId));
   if (pPw.getValue()[0] != '\0') strlcpy(settings.pass, pPw.getValue(), sizeof(settings.pass));
   if (shouldSaveSettings || changed) saveSettings();
+  // (1.0.56) Only now give up on a failed connection: values typed on the Setup page and submitted without a
+  // working Wi-Fi (the portal then timed out or was left with Exit) are on flash before the restart.
+  if (!ok) {
+    Serial.println("Wi-Fi/portal failed, restarting");
+    delay(500);
+    ESP.restart();
+  }
 }
 
 // ------------------------------------------------------------

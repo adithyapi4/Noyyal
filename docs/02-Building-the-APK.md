@@ -38,7 +38,7 @@ flutter pub add http flutter_secure_storage firebase_core firebase_messaging
 ```
 
 Keep the generated `pubspec.lock` (it pins the exact library versions the build used; back it up with your keystore) and build with `flutter pub get`, not `flutter pub upgrade`, so a later build uses the same versions.
-In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.55+1`. The part after `+` is a build number:
+In `pubspec.yaml` check the line `version:` and set it to `version: 1.0.56+1`. The part after `+` is a build number:
 increase it by one every time you build an app you will install over the old one.
 
 ## 3. Android settings
@@ -73,7 +73,7 @@ minSdk = 23
    ```
    `allowBackup="false"` keeps Android from copying the app's saved sign-in to a cloud backup or to another phone. (The sign-in is kept in
    Android's encrypted storage; this is an extra layer. If the line is already there, make sure it says `false`.)
-   `usesCleartextTraffic="false"` makes the app refuse plain `http://` connections explicitly (the app only talks to your `https://` Funnel address). The "copy password" button empties the clipboard after a minute only while the app stays in the foreground (Android refuses background apps access to the clipboard); it is a best-effort convenience, and the controller password is shown only once. The app does not pin the server's certificate: Funnel's certificate renews about every 60 days, so a pin would break the app.
+   `usesCleartextTraffic="false"` is only an extra layer: Dart's own network code does not follow that Android setting. What keeps the app on HTTPS is its own check of the server address, which refuses anything that does not start with `https://`. The "copy password" button empties the clipboard after a minute only while the app stays in the foreground (Android refuses background apps access to the clipboard); it is a best-effort convenience, and the controller password is shown only once. The app does not pin the server's certificate: Funnel's certificate renews about every 60 days, so a pin would break the app.
 3. Inside `<application ...>`, next to the existing `<activity>` (not inside it), add:
    ```xml
    <meta-data android:name="com.google.firebase.messaging.default_notification_icon"
@@ -198,7 +198,7 @@ cannot be installed over the old app.
    Leave alone: the whole `android\` folder (signing setup, `key.properties`, `google-services.json`), the keystore file, and `pubspec.yaml`
    except for step 3. The package's `App\android-res` folder only matters for a brand new project (section 3); an existing project
    already has those files.
-3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.55+5`. The number after `+`
+3. Open `pubspec.yaml` and raise the `version:` line so the phone sees an update, for example `version: 1.0.56+5`. The number after `+`
    must be higher than the one you built last time (the part before it is just the name shown in the app).
 4. Build:
    ```powershell

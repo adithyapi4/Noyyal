@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.56
+**Backend, broker helper, app, documentation and a small firmware change that is not yet compiled or tried** (from the review of 1.0.55).
+* **The test suite passes on a clean install again.** 1.0.55's sign-in and password-change limiters were not reset between the API tests, so user ids that repeat across tests ran past 20 sign-ins an hour and 26 tests got 429; the install guide stops you there. Both are reset in `setUp`, the test that signs in 23 times on purpose has a higher limit, and a new test fails if any limiter in `app.py` is missing from `setUp`.
+* **Rejected new passwords no longer use up the password-change budget.** The 5-an-hour limit was counted before the same-password check and the password policy, so five rejected tries locked out a correct one for an hour. It is counted after the policy check. A regression test covers it.
+* **Broker helper: deleting a login that is not there is not an error.** After a partial restore, `garden-broker-user del` exited 1, the system was already gone from the database, and the app showed a failure that could never be fixed by repeating it. The helper must be installed again.
+* **App: Stop no longer re-enables the buttons while a Start or save is still running** (in-flight requests are counted).
+* **Firmware (not yet tried): values typed on the setup page are saved before a failed-connection restart.** `startWifi` restarted before `saveSettings()` when the portal timed out or was left with Exit.
+* **Docs:** `USE_SERVER_NTP` and `WIFI_CONNECT_TIMEOUT_SEC` are in `device_config.h`, not the sketch (three places); docs/02 says the app stays on HTTPS because it checks the address itself, not because of the manifest line; docs/08 gets the setup-page check and a compile step before each firmware release; the update section reminds you to check the password file owner before upgrading Debian or Mosquitto.
+
 ## 1.0.55
 **Backend, app, documentation and a small firmware change that is not yet compiled or tried** (from the review of 1.0.54).
 * **A live status report is dated by the server's clock.** The controller's own time stamp was trusted when it was within five minutes of the server's, so a controller whose clock was off by a few minutes showed wrong "Finished" times and a wrong online state. Only a stored (retained) report keeps the controller's time. The clock warning in the log now also appears for differences over 5 minutes and says status times may be wrong.

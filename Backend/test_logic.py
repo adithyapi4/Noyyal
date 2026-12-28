@@ -2413,3 +2413,45 @@ class Round43Tests(unittest.TestCase):
         a = fw.index("if (shouldSaveSettings || changed) saveSettings();")
         b = fw.index('Serial.println("Wi-Fi/portal failed, restarting");')
         self.assertLess(a, b)
+
+
+class Round44Tests(unittest.TestCase):
+    def _read(self, *parts):
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+        if not os.path.exists(path):
+            self.skipTest("not here: " + path)
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_refresh_fails_closed_on_a_flood(self):
+        src = self._read("app.py")
+        r = src[src.index("def refresh("):src.index("def logout(")]
+        self.assertLess(r.index("chain_limiter.allow("), r.index("db.flooded_family("))
+        self.assertLess(r.index("db.flooded_family("), r.index("issue_tokens("))
+        self.assertIn('audit(flood_user, "token_chain_flood")', r)
+
+    def test_brake_refusals_do_not_count_toward_the_block(self):
+        src = self._read("app.py")
+        i = src.index("if name_fails.is_full(key) and not is_known_address(ip):")
+        branch = src[i:src.index("wait = throttle.begin(lock_key)", i)]
+        self.assertIn("ip_ok(ipk)", branch)
+        self.assertNotIn("ip_failed(", branch)
+
+    def test_skips_are_flushed_hourly(self):
+        src = self._read("app.py")
+        self.assertIn("def _flush_skips():", src)
+        p = src[src.index("def _purge_audit():"):]
+        self.assertLess(p.index("_flush_skips()"), p.index("db.connect()"))
+
+    def test_firmware_waits_for_broker_config(self):
+        fw = self._read("..", "Firmware", "garden_valve", "garden_valve.ino")
+        self.assertIn("cfgFromBroker = true;", fw)
+        i = fw.index("void checkSchedules()")
+        body = fw[i:fw.index("if (!catchUpDone) {", i)]
+        self.assertIn("!cfgFromBroker && millis() - clockSince < CONFIG_WAIT_MS", body)
+        self.assertLess(fw.index("bool cfgFromBroker"), fw.index("void handleConfig("))
+
+    def test_audit_line_for_flood(self):
+        line = logic.audit_line({"id": 1, "ts": 0, "actor": "bob", "action": "token_chain_flood"}, 0)
+        self.assertEqual(line["kind"], "security")

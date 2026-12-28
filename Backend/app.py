@@ -53,7 +53,7 @@ MQTT_HOST = os.environ.get("GARDEN_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = _env_int("GARDEN_MQTT_PORT", 1883, 1, 65535)
 MQTT_USER = os.environ.get("GARDEN_MQTT_USER", "backend")
 MQTT_PASS = os.environ.get("GARDEN_MQTT_PASS", "")
-VERSION = "1.0.56"
+VERSION = "1.0.57"
 FCM_CREDENTIALS = os.environ.get("GARDEN_FCM_CREDENTIALS", "")
 AUDIT_KEEP_DAYS = _env_int("GARDEN_AUDIT_DAYS", 400)
 AUDIT_MAX_ROWS = _env_int("GARDEN_AUDIT_MAX_ROWS", 200000)   # hard cap, whatever the age
@@ -87,6 +87,8 @@ _stop_audited = {}      # system id -> when its last Stop was written to the act
 broker_limiter = logic.RateLimiter(max_events=10, window_sec=3600, max_keys=10)
 signin_limiter = logic.RateLimiter(max_events=20, window_sec=3600, max_keys=500)      # successful sign-ins per user per hour
 pwchange_limiter = logic.RateLimiter(max_events=5, window_sec=3600, max_keys=500)     # password changes per user per hour
+chain_limiter = logic.RateLimiter(max_events=30, window_sec=3600, max_keys=2000)       # refreshes per token chain per hour (a phone does 2)
+brake_refusals = logic.FailCounter(max_fails=20, window_sec=900, max_keys=5000)      # name-brake refusals per address (cost cap, no block)
 refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)   # refreshes per user per minute
 
 
@@ -793,7 +795,17 @@ def _report_dropped_events():
         audit("system", "events_dropped", dev_id, row["name"] if row else None, count=n)
 
 
+def _flush_skips():
+    """Skips counted after the hour's log line are written here, so they do not wait for the next skip."""
+    now = time.monotonic()
+    for dev, p in list(_skips_pending.items()):
+        if p[0] and now - p[2] >= 3600:
+            audit("controller", "schedule_skipped", dev, count=p[0], why=p[1])
+            p[0], p[2] = 0, now
+
+
 def _purge_audit():
+    _flush_skips()
     try:
         with db.connect() as con:
             db.audit_purge(con, time.time() - AUDIT_KEEP_DAYS * 86400)
@@ -1052,9 +1064,12 @@ def login(body: LoginIn, request: Request):
     lock_key = f"{key}|{logic.ip_key(ip)}" if ip else key
     if name_fails.is_full(key) and not is_known_address(ip):
         # Many failures for this name from all over: only addresses that signed in before may try.
-        verify(body.password, logic.DUMMY_HASH)
+        # (1.0.57) A refused try is not a wrong password: it must not count toward the 24 h address block, or the owner
+        # typing the right password from a new address would get blocked. The slow check is capped per address instead.
+        if brake_refusals.reserve(logic.ip_key(ip) if ip else "none"):
+            verify(body.password, logic.DUMMY_HASH)
         flood_failure()
-        ip_failed(ipk)
+        ip_ok(ipk)
         raise HTTPException(429, "Too many attempts. Try again later")
     wait = throttle.begin(lock_key)
     if wait:
@@ -1147,6 +1162,8 @@ def refresh(body: RefreshIn, request: Request):
     # guess), and phones that share an address with someone who mistyped must keep their session.
     token_hash = _sha256(body.refresh_token)
     reused = None
+    flood_user = None
+    ended = False
     with db.connect() as con:
         # An unknown token (the usual junk) is answered from a plain read, without taking the write lock.
         if con.execute("SELECT 1 FROM refresh_tokens WHERE token_hash=?", (token_hash,)).fetchone() is None:
@@ -1177,34 +1194,50 @@ def refresh(body: RefreshIn, request: Request):
         else:
             if not refresh_limiter.allow(row["user_id"]):
                 raise HTTPException(429, "Too many refreshes. Wait a moment")
-            # Rotate: the used token stays usable for REFRESH_GRACE_SEC more seconds, so that a phone whose
-            # answer got lost on a weak connection can ask again instead of being signed out.
-            second_use = bool(row["rotated_at"])
-            if not second_use and con.execute(
-                    "UPDATE refresh_tokens SET rotated_at=? WHERE token_hash=? AND rotated_at=0",
-                    (int(now), token_hash)).rowcount != 1:
-                # Another request with the same token won the race a moment ago. That is exactly what the
-                # grace period is for: carry on if it was rotated just now, otherwise the token is gone.
-                again = con.execute("SELECT rotated_at FROM refresh_tokens WHERE token_hash=?",
-                                    (token_hash,)).fetchone()
-                if not again or not again["rotated_at"] or now - again["rotated_at"] > REFRESH_GRACE_SEC:
+            if not chain_limiter.allow(row["family"] or token_hash):
+                raise HTTPException(429, "Too many refreshes. Wait a while")
+            # Fail closed: a pile of recent used-up tokens means a flood (a real phone makes about 2 an hour), and
+            # forgetting the oldest would let the alarm for a copied token be flushed away. End that chain instead.
+            flooded = db.flooded_family(con, row["user_id"])
+            if flooded:
+                db.drop_family(con, flooded)
+                db.remove_all_push_tokens(con, row["user_id"])
+                who = con.execute("SELECT username FROM users WHERE id=?", (row["user_id"],)).fetchone()
+                flood_user = who["username"] if who else "?"
+                ended = flooded == (row["family"] or token_hash)
+            if not ended:
+                # Rotate: the used token stays usable for REFRESH_GRACE_SEC more seconds, so that a phone whose
+                # answer got lost on a weak connection can ask again instead of being signed out.
+                second_use = bool(row["rotated_at"])
+                if not second_use and con.execute(
+                        "UPDATE refresh_tokens SET rotated_at=? WHERE token_hash=? AND rotated_at=0",
+                        (int(now), token_hash)).rowcount != 1:
+                    # Another request with the same token won the race a moment ago. That is exactly what the
+                    # grace period is for: carry on if it was rotated just now, otherwise the token is gone.
+                    again = con.execute("SELECT rotated_at FROM refresh_tokens WHERE token_hash=?",
+                                        (token_hash,)).fetchone()
+                    if not again or not again["rotated_at"] or now - again["rotated_at"] > REFRESH_GRACE_SEC:
+                        raise HTTPException(401, "Session expired")
+                    second_use = True
+                if second_use:
+                    # The same token is used a second time inside the grace period: a retry after a lost answer,
+                    # or a copy. Whatever the FIRST use was given is retired now (it stays valid only for the
+                    # grace period). So the two users cannot carry on side by side: whoever holds the retired one
+                    # presents it later and is caught by the reuse check above, which ends the whole chain.
+                    con.execute("UPDATE refresh_tokens SET rotated_at=?, retried=1 WHERE family=? AND rotated_at=0",
+                                (int(now), row["family"] or token_hash))
+                    con.execute("UPDATE refresh_tokens SET retried=1 WHERE token_hash=?", (token_hash,))
+                try:
+                    tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
+                                          row["session_start"] or int(now))
+                except (TypeError, sqlite3.IntegrityError):      # the user was deleted a moment ago
                     raise HTTPException(401, "Session expired")
-                second_use = True
-            if second_use:
-                # The same token is used a second time inside the grace period: a retry after a lost answer,
-                # or a copy. Whatever the FIRST use was given is retired now (it stays valid only for the
-                # grace period). So the two users cannot carry on side by side: whoever holds the retired one
-                # presents it later and is caught by the reuse check above, which ends the whole chain.
-                con.execute("UPDATE refresh_tokens SET rotated_at=?, retried=1 WHERE family=? AND rotated_at=0",
-                            (int(now), row["family"] or token_hash))
-                con.execute("UPDATE refresh_tokens SET retried=1 WHERE token_hash=?", (token_hash,))
-            try:
-                tokens = issue_tokens(con, row["user_id"], row["family"] or token_hash,
-                                      row["session_start"] or int(now))
-            except (TypeError, sqlite3.IntegrityError):      # the user was deleted a moment ago
-                raise HTTPException(401, "Session expired")
+    if flood_user is not None:
+        audit(flood_user, "token_chain_flood")
     if reused is not None:      # (the deletion above is committed by leaving the block normally)
         audit(reused, "token_reuse")
+        raise HTTPException(401, "Session expired")
+    if ended:
         raise HTTPException(401, "Session expired")
     if not late:                # a forgiven late retry could be a copy: it must not earn a "known address" pass
         note_known_address(client_ip(request))

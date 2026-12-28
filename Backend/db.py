@@ -229,6 +229,20 @@ REFRESH_REUSE_KEEP_SEC = 3 * 86400   # no longer used for deleting (used-up toke
 MAX_USED_REFRESH_PER_USER = 3000     # about 30 days of refreshes every 30 minutes for two phones
 
 
+USED_REFRESH_KEEP_SEC = 7 * 86400   # used-up tokens younger than this are never forgotten to make room
+
+
+def flooded_family(con, user_id):
+    """The chain that holds most of this user's used-up tokens, if there are more than MAX_USED_REFRESH_PER_USER
+    of them (after trim_refresh_tokens kept every recent one); else None."""
+    n = con.execute("SELECT COUNT(*) FROM refresh_tokens WHERE user_id=? AND rotated_at>0", (user_id,)).fetchone()[0]
+    if n <= MAX_USED_REFRESH_PER_USER:
+        return None
+    r = con.execute("SELECT family, COUNT(*) c FROM refresh_tokens WHERE user_id=? AND rotated_at>0 "
+                    "GROUP BY family ORDER BY c DESC LIMIT 1", (user_id,)).fetchone()
+    return r["family"] if r and r["family"] else None
+
+
 def trim_refresh_tokens(con, user_id):
     """Tidy one user's tokens. Expired ones go first. Used-up ones are KEPT until they expire (a copy used
     days later must still be recognised as a reuse and not look like an unknown token), but at most
@@ -236,10 +250,12 @@ def trim_refresh_tokens(con, user_id):
     take slots)."""
     now = int(time.time())
     con.execute("DELETE FROM refresh_tokens WHERE user_id=? AND expires_at < ?", (user_id, now))
+    # Over the cap, only used-up tokens OLDER than USED_REFRESH_KEEP_SEC are forgotten. A pile of recent ones is a
+    # flood, handled by flooded_family(): forgetting them would let the alarm for a copied token be flushed away.
     con.execute(
-        "DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at>0 AND token_hash NOT IN "
+        "DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at>0 AND rotated_at<? AND token_hash NOT IN "
         "(SELECT token_hash FROM refresh_tokens WHERE user_id=? AND rotated_at>0 ORDER BY rowid DESC LIMIT ?)",
-        (user_id, user_id, MAX_USED_REFRESH_PER_USER))
+        (user_id, now - USED_REFRESH_KEEP_SEC, user_id, MAX_USED_REFRESH_PER_USER))
     con.execute(
         "DELETE FROM refresh_tokens WHERE user_id=? AND rotated_at=0 AND token_hash NOT IN "
         "(SELECT token_hash FROM refresh_tokens WHERE user_id=? AND rotated_at=0 ORDER BY rowid DESC LIMIT ?)",

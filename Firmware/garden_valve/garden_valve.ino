@@ -63,7 +63,7 @@
 #include <vector>
 
 // ======================= VERSION AND LIMITS =======================
-#define FW_VERSION "1.0.56"
+#define FW_VERSION "1.0.57"
 
 // YOUR wiring and passwords live in device_config.h (copy device_config.example.h to device_config.h and edit it).
 // That file is never part of an update, so a new version of this sketch can never put placeholder pins back.
@@ -157,6 +157,8 @@ const char*  lastReason = "boot";
 // ------------------------------------------------------------
 // Relay / valve
 // ------------------------------------------------------------
+bool cfgFromBroker = false;   // the broker has delivered its (retained) settings at least once since boot
+const uint32_t CONFIG_WAIT_MS = 20000;   // how long schedules wait for that after the clock is valid (offline: they go on)
 uint32_t skipCount = 0;    // schedules / catch-ups that did NOT start since boot (reported, so the history can say so)
 char skipWhy[16] = "";     // the reason of the last one: busy, daily_limit, already_started
 static void noteSkip(const char *why) { skipCount++; strlcpy(skipWhy, why, sizeof(skipWhy)); Serial.printf("Skipped: %s\n", why); }
@@ -700,6 +702,7 @@ void handleCmd(JsonDocument &d) {
 }
 
 void handleConfig(JsonDocument &d) {
+  cfgFromBroker = true;                      // (1.0.57) schedules and catch-up may now use the settings
   uint32_t ver = 0;
   if (!versionField(d, ver)) { Serial.println("Config with an invalid version ignored"); return; }
   // Versions only go up (the backend bases them on the clock): the same one is already applied,
@@ -794,6 +797,12 @@ void checkSchedules() {
   static uint32_t lastKey = 0;
   static bool catchUpDone = false;
   if (!timeOk()) return;
+  // (1.0.57) Right after power-on the settings in flash may be older than the broker's: a schedule that was switched
+  // off while the controller was off must not water once. Wait for the broker's settings, at most CONFIG_WAIT_MS after
+  // the clock became valid (so a controller without a broker still works). The minute is handled as usual afterwards.
+  static uint32_t clockSince = 0;
+  if (!clockSince) clockSince = millis() | 1;
+  if (!cfgFromBroker && millis() - clockSince < CONFIG_WAIT_MS) return;
   time_t local = time(nullptr) + (time_t)cfg.tzMin * 60;
   if (!catchUpDone) {
     catchUpDone = true;                      // only the first time the clock is valid after boot

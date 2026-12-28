@@ -362,7 +362,24 @@ class Round11Db(Base):
                             "VALUES (?,?,?,?,?)", (f"u{i}", u, now + 86400, "f0", now - 60))
             db.trim_refresh_tokens(con, u)
             n = con.execute("SELECT COUNT(*) FROM refresh_tokens WHERE rotated_at>0").fetchone()[0]
+            # (1.0.57) recent used-up tokens are never forgotten to make room: they are a flood, handled by
+            # flooded_family(); only the old one (20 days) went.
+            self.assertEqual(n, db.MAX_USED_REFRESH_PER_USER + 5)
+            self.assertEqual(db.flooded_family(con, u), "f0")
+            self.assertIsNone(con.execute("SELECT 1 FROM refresh_tokens WHERE token_hash='old_but_valid'").fetchone())
+
+    def test_old_used_tokens_over_the_cap_are_forgotten_and_it_is_not_a_flood(self):
+        import time
+        now = int(time.time())
+        with db.connect() as con:
+            u = add_user(con, "fay")["id"]
+            for i in range(db.MAX_USED_REFRESH_PER_USER + 5):
+                con.execute("INSERT INTO refresh_tokens(token_hash, user_id, expires_at, family, rotated_at) "
+                            "VALUES (?,?,?,?,?)", (f"o{i}", u, now + 86400, "f0", now - 10 * 86400))
+            db.trim_refresh_tokens(con, u)
+            n = con.execute("SELECT COUNT(*) FROM refresh_tokens WHERE rotated_at>0").fetchone()[0]
             self.assertEqual(n, db.MAX_USED_REFRESH_PER_USER)
+            self.assertIsNone(db.flooded_family(con, u))
 
     def test_old_database_gets_the_token_chain_columns(self):
         import sqlite3, tempfile, os

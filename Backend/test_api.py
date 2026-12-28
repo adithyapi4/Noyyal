@@ -57,6 +57,8 @@ class ApiTests(unittest.TestCase):
         appmod.user_limiter = logic.RateLimiter(max_events=30, window_sec=60, max_keys=500)
         appmod.refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)
         appmod.signin_limiter = logic.RateLimiter(max_events=20, window_sec=3600, max_keys=500)
+        appmod.chain_limiter = logic.RateLimiter(max_events=30, window_sec=3600, max_keys=2000)
+        appmod.brake_refusals = logic.FailCounter(max_fails=20, window_sec=900, max_keys=5000)
         appmod.pwchange_limiter = logic.RateLimiter(max_events=5, window_sec=3600, max_keys=500)
         appmod._stop_audited.clear()
         appmod._stop_sent.clear()
@@ -210,6 +212,25 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(r.status_code, 422)
         r = self.c.post("/api/me/password", headers=h, json={"old_password": PW, "new_password": NEW_PW})
         self.assertEqual(r.status_code, 200, r.text)
+
+    def test_owner_is_not_blocked_by_name_brake_refusals(self):
+        for _ in range(10):                                          # the name brake: 10 failures for "alice"
+            appmod.name_fails.reserve("alice")
+        newcomer = TestClient(appmod.app, client=("203.0.113.9", 50000))   # an address that never signed in
+        for _ in range(6):                                           # the owner, right password, from there
+            r = self.login("alice", PW, client=newcomer)
+            self.assertEqual(r.status_code, 429, r.text)             # refused, but never 403: not blocked
+
+    def test_a_chain_that_refreshes_too_fast_is_slowed(self):
+        _, tokens = self.auth("alice")
+        rt, last = tokens["refresh_token"], None
+        for _ in range(31):
+            appmod.refresh_limiter = logic.RateLimiter(max_events=10, window_sec=60, max_keys=500)
+            last = self.c.post("/api/refresh", json={"refresh_token": rt})
+            if last.status_code != 200:
+                break
+            rt = last.json()["refresh_token"]
+        self.assertEqual(last.status_code, 429)
 
     def test_admin_reset_ends_everything(self):
         _, tokens = self.auth("alice")

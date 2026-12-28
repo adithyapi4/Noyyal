@@ -620,6 +620,9 @@ def audit_line(row, now):
     elif a == "events_dropped":
         kind, text = "security", (f"{d.get('count', '?')} watering event(s) for {name or 'a system'} were not "
                                   "announced in the last hour (notification rate limit)")
+    elif a == "token_chain_flood":
+        kind, text = "security", (f"A sign-in session of {who} was ended: it used up far more refresh tokens than a "
+                                  "phone ever does. Change the password if you did not expect this")
     elif a == "token_reuse":
         kind, text = "security", (f"A used-up sign-in token of {who} was presented again: that phone's session "
                                   "was ended (a copy may have been taken; the phone signs in again)")

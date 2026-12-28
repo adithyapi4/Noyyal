@@ -1,4 +1,4 @@
-# Backend (Noyyal 1.0.56)
+# Backend (Noyyal 1.0.57)
 
 * `app.py`: the API and the MQTT bridge (run by uvicorn, one worker)
 * `manage.py`: admin command line (users, flash, audit, blocked addresses)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.57
+**Backend, documentation and a small firmware change that is not yet compiled or tried** (from the review of 1.0.56). No app change.
+* **The reuse alarm can no longer be flushed away.** Only the newest 3,000 used-up refresh tokens per user were kept, so a holder of a copied token could use it, refresh in a loop for about 5 hours and push the original out; the phone's later refresh then got a plain "Session expired", no `token_reuse` line, and the copy lived on. Now used-up tokens over the cap are forgotten only when older than 7 days; a pile of recent ones ends the chain that holds most of them and writes `token_chain_flood`. Each chain is also limited to 30 refreshes an hour (a phone makes 2), so flooding takes days. (Dropping any chain over the cap, as suggested, would have signed out real phones: two phones reach 3,000 used tokens in about a month.)
+* **The per-name sign-in brake no longer turns into a 24-hour address block.** Each refused try counted as a wrong password, so the owner typing the right one five times from a new address was blocked. Refused tries are given back; the slow dummy password check they still run is capped at 20 per address per 15 minutes (after that they are refused at once).
+* **Skipped-schedule counts are flushed hourly** by the clean-up, not only when another skip happens.
+* **Firmware (not yet tried): schedules and catch-up wait for the broker's settings,** up to 20 s after the clock becomes valid, so a schedule switched off while the controller was off cannot water once from the older copy in flash. Without a broker they start after the 20 s.
+* **Docs:** Known limits describe the flood rule and the name brake; docs/08 gets a check for the firmware wait.
+
 ## 1.0.56
 **Backend, broker helper, app, documentation and a small firmware change that is not yet compiled or tried** (from the review of 1.0.55).
 * **The test suite passes on a clean install again.** 1.0.55's sign-in and password-change limiters were not reset between the API tests, so user ids that repeat across tests ran past 20 sign-ins an hour and 26 tests got 429; the install guide stops you there. Both are reset in `setUp`, the test that signs in 23 times on purpose has a higher limit, and a new test fails if any limiter in `app.py` is missing from `setUp`.
